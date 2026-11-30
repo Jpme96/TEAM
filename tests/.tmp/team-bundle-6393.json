@@ -1,0 +1,1 @@
+{"team":"dcbundle","v":1,"krav":[{"id":"k1","name":"Made-up school SECRET-B1","lines":[{"id":"x1","code":"330","t":"A","sys":"Fire"},{"id":"x2","code":"330","t":"H","sys":"Fire"}]},{"id":"k2","name":"Made-up hall SECRET-B2","lines":[]}],"dcreq":{"name":"Made-up client list","codes":{"330":{"t":"AH"}}},"dcreqs":[],"dctypes":[{"id":"own1","name":"Made-up type","codes":["330"]}]}

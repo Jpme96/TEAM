@@ -1,0 +1,7 @@
+{
+  "name": "team-tests",
+  "private": true,
+  "description": "Automatic tests for Team (run: npm test). Made-up data only.",
+  "scripts": { "test": "node run.js -j 2" },
+  "dependencies": { "puppeteer": "23.11.1", "ws": "8.18.0" }
+}

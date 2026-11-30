@@ -1,0 +1,30 @@
+# Every push and every night: the build stamps are up to date and all tests pass (in 3 parts at once).
+name: tests
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build stamps are up to date
+        run: python3 build.py --check
+      - name: Install
+        working-directory: tests
+        run: npm install --no-audit --no-fund
+      - name: Tests
+        working-directory: tests
+        run: node run.js -j 2 --shard ${{ matrix.shard }}/3

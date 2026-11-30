@@ -1,0 +1,467 @@
+/* Team – its own calm look: light by default, dark as a choice (Settings → Appearance), its own file */
+@font-face { font-family: Inter; src: url(/fonts/inter-Regular.woff2) format('woff2'); font-weight: 400; font-display: swap; }
+@font-face { font-family: Inter; src: url(/fonts/inter-Medium.woff2) format('woff2'); font-weight: 500; font-display: swap; }
+@font-face { font-family: Inter; src: url(/fonts/inter-SemiBold.woff2) format('woff2'); font-weight: 600; font-display: swap; }
+@font-face { font-family: Inter; src: url(/fonts/inter-Bold.woff2) format('woff2'); font-weight: 700; font-display: swap; }
+:root { --bg: #f5f5f7; --card: #ffffff; --card2: #eeeff2; --ink: #18181b; --head: #0b0c0e; --muted: #575762; --t-muted: #575762; --line: rgba(0, 0, 0, .1);
+  --acc: #9d174d; --acc-rgb: 157, 23, 77; --acc-ink: #ffffff; --acc-soft: rgba(157, 23, 77, .09); --warn: #2a2859; --warn-soft: rgba(249, 198, 107, .45); --bad: #b93a0b; --bad-soft: rgba(255, 130, 116, .3);
+  --ok: #034b45; --ok-soft: rgba(67, 248, 182, .32);   /* status colours from Oslo kommune's palette (JP 2026-11-24) */ --neutral: #4b4b55; --neutral-soft: rgba(0, 0, 0, .06); --blue: #4b4b55; color-scheme: light; }
+/* Team's look (JP 2026-11-19, option C): light by default with a deep berry accent; dark is a choice in Settings, with a lighter pink.
+   The accent is for the one main action, the chosen menu item and tab; the error colour leans orange so it is never mistaken for the pink. */
+:root[data-theme="dark"] { --bg: #0e0f11; --card: #17181c; --card2: #1f2125; --ink: #ededf0; --head: #ffffff; --muted: #b3b3bd; --t-muted: #b3b3bd; --line: rgba(237, 237, 240, .11);
+  --acc: #f06595; --acc-rgb: 240, 101, 149; --acc-ink: #2b0716; --acc-soft: rgba(240, 101, 149, .15); --warn: #f9c66b; --warn-soft: rgba(249, 198, 107, .16); --bad: #ff8274; --bad-soft: rgba(255, 130, 116, .16);
+  --ok: #43f8b6; --ok-soft: rgba(67, 248, 182, .14); --neutral: #c4c4cc; --neutral-soft: rgba(255, 255, 255, .07); --blue: #c4c4cc; color-scheme: dark; }
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; touch-action: manipulation; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.45 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; min-height: calc(var(--tvh, 1vh) * 100); }
+button, input, select, textarea { font: inherit; color: inherit; }
+a { color: var(--acc); }
+#app { max-width: 640px; margin: 0 auto; padding: calc(env(safe-area-inset-top) + 18px) 16px calc(env(safe-area-inset-bottom) + 100px); }
+.t-wait { text-align: center; margin-top: calc(var(--tvh, 1vh) * 30); font-size: 22px; color: var(--muted); font-weight: 600; }
+.t-screen { text-align: center; margin-top: calc(var(--tvh, 1vh) * 10); display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.t-screen h1 { margin: 6px 0 0; font-size: 24px; color: var(--head); } .t-screen p { margin: 0; color: var(--muted); max-width: 360px; }
+.t-form { display: flex; flex-direction: column; gap: 12px; width: 100%; max-width: 360px; margin-top: 8px; text-align: left; }
+label.t-lbl, div.t-lbl { display: flex; flex-direction: column; gap: 6px; font-size: 14px; color: var(--muted); font-weight: 500; }
+input, select, textarea { width: 100%; min-height: 48px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); padding: 11px 14px; font-size: 16px; outline: none; color: var(--ink); }
+textarea { min-height: 96px; resize: vertical; line-height: 1.45; }
+input:focus, select:focus, textarea:focus { border-color: var(--acc); }
+input[type="checkbox"] { width: 22px; min-height: 22px; height: 22px; padding: 0; accent-color: var(--acc); flex: none; margin: 0; }
+.t-err { margin: 0; min-height: 1.2em; color: var(--bad); font-size: 14px; }
+.t-small { font-size: 14px; color: var(--muted); }
+.t-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 8px 18px; border: 0; border-radius: 12px; line-height: 1.2; text-align: center; box-sizing: border-box; background: var(--acc); color: var(--acc-ink); font-weight: 600; cursor: pointer; text-decoration: none; font-size: 15px; }
+.t-btn.ghost { background: transparent; color: var(--ink); border: 1px solid var(--line); }
+.t-btn.danger { background: var(--bad-soft); color: var(--bad); }
+.t-btn.sm { min-height: 36px; padding: 6px 12px; font-size: 14px; border-radius: 10px; }
+.t-btn.wide { width: 100%; }
+.t-btn svg { width: 18px; height: 18px; flex: none; }
+.t-back svg { width: 20px; height: 20px; }
+.t-pick input[type="radio"] { position: absolute; opacity: 0; pointer-events: none; }
+.t-btn[disabled] { opacity: .5; cursor: default; }
+.t-btns { display: flex; gap: 8px; flex-wrap: wrap; } .t-btns > .t-btn { flex: 1; }
+.t-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; min-height: 44px; }
+.t-top .t-back { display: inline-flex; align-items: center; gap: 4px; min-height: 44px; color: var(--acc); text-decoration: none; font-size: 15px; background: none; border: 0; padding: 0; cursor: pointer; }
+.t-top small { color: var(--muted); font-size: 12px; }
+.t-icon { width: 44px; height: 44px; border: 0; border-radius: 12px; background: var(--card); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; flex: none; color: var(--ink); }
+.t-title { margin: 2px 0 14px; } .t-title h1 { margin: 0; font-size: 26px; letter-spacing: -.02em; color: var(--head); } .t-title p { margin: 2px 0 0; color: var(--muted); font-size: 14px; }
+.t-h { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 22px 4px 8px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.t-card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 16px; }
+.t-card + .t-card { margin-top: 10px; }
+.t-card h2 { margin: 0 0 4px; font-size: 16px; color: var(--head); }
+.t-card.acc { border-color: var(--acc); background: var(--acc-soft); }
+.t-link { display: block; text-decoration: none; color: inherit; cursor: pointer; width: 100%; text-align: left; font: inherit; }
+.t-list { list-style: none; margin: 0; padding: 0; background: var(--card); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
+.t-list li { display: flex; align-items: center; gap: 12px; border-top: 1px solid var(--line); min-height: 56px; padding: 10px 14px; }
+.t-list li:first-child { border-top: 0; }
+.t-list .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.t-list small { display: block; color: var(--muted); font-size: 13px; }
+.t-list li.done .grow > span { color: var(--muted); text-decoration: line-through; }
+.t-list button.t-row { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 10px; background: none; border: 0; padding: 0; min-height: 44px; text-align: left; cursor: pointer; color: inherit; }
+.t-list a.t-row { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 44px; color: inherit; text-decoration: none; }   /* search hits and inspections are links: no underline, like the rows that are buttons (2026-11-29) */
+.t-list a.t-row:hover .grow > span:first-child { text-decoration: underline; text-underline-offset: 3px; }
+.t-empty { color: var(--muted); font-size: 15px; padding: 6px 4px; }
+.t-chip { display: inline-flex; align-items: center; flex: none; font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 999px; background: var(--card2); color: var(--ink); white-space: nowrap; }
+.t-chip.acc { background: var(--acc-soft); color: var(--acc); } .t-chip.warn { background: var(--warn-soft); color: var(--warn); } .t-chip.bad { background: var(--bad-soft); color: var(--bad); }
+.t-chip.guest { background: transparent; border: 1px dashed var(--muted); color: var(--muted); }
+.t-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.t-pick { display: flex; flex-wrap: wrap; gap: 6px; }
+.t-pick label { position: relative; display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); font-size: 14px; cursor: pointer; }
+.t-pick label:has(input:checked) { border-color: var(--acc); background: var(--acc-soft); }
+.t-pick input { width: 18px; min-height: 18px; height: 18px; }
+.t-warn { color: var(--warn); } .t-bad { color: var(--bad); }
+.t-banner { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 12px; background: var(--acc-soft); color: var(--ink); font-size: 14px; margin: 0 0 12px; }
+.t-banner.warn { background: var(--warn-soft); }
+.t-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--acc); flex: none; }
+.t-lines { margin: 0; padding-left: 20px; } .t-lines li { margin: 3px 0; }
+.t-pre { white-space: pre-wrap; margin: 0; overflow-wrap: anywhere; }
+.t-grid3 { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px 12px; align-items: center; font-size: 14px; }
+.t-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 20px; letter-spacing: .08em; font-weight: 600; color: var(--head); }
+.t-tabs { position: fixed; left: 0; right: 0; bottom: 0; display: flex; justify-content: center; gap: 4px; padding: 8px 8px calc(env(safe-area-inset-bottom) + 8px); background: color-mix(in srgb, var(--bg) 90%, transparent); border-top: 1px solid var(--line); z-index: 5; }
+@media (max-width: 699px) { .t-tabs { -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); } }   /* blur only on the phone's bottom bar – the side menu on a big screen had to re-blur on every scroll */
+.t-tabs button { flex: 1; max-width: 130px; display: flex; flex-direction: column; align-items: center; gap: 2px; border: 0; background: none; color: var(--muted); padding: 6px 0; min-height: 52px; border-radius: 12px; cursor: pointer; font-size: 12px; }
+.t-tabs button[aria-current="true"] { color: var(--acc); background: var(--acc-soft); font-weight: 600; }
+.t-tabs svg, .t-icon svg { width: 22px; height: 22px; }
+.t-badge { display: inline-flex; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--acc); color: var(--acc-ink); font-size: 12px; font-weight: 700; align-items: center; justify-content: center; }
+.t-sheetbg { position: fixed; inset: 0; background: rgba(0, 0, 0, .45); display: flex; align-items: flex-end; justify-content: center; z-index: 10; }
+.t-sheet { width: 100%; max-width: 560px; max-height: calc(var(--tvh, 1vh) * 92); overflow: auto; background: var(--bg); border-radius: 20px 20px 0 0; padding: 18px 16px calc(env(safe-area-inset-bottom) + 18px); display: flex; flex-direction: column; gap: 12px; }
+.t-sheet h2 { margin: 0; font-size: 20px; color: var(--head); }
+@media (min-width: 700px) { .t-sheetbg { align-items: center; } .t-sheet { border-radius: 20px; } }
+.t-toast { position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 92px); transform: translateX(-50%); background: var(--head); color: var(--bg); padding: 10px 16px; border-radius: 12px; font-size: 15px; opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 2147482100; max-width: 90vw; text-align: center; }
+.t-toast { transition: opacity .2s ease, transform .3s cubic-bezier(.16, 1, .3, 1); transform: translate(-50%, 10px); }
+.t-toast.on { opacity: 1; transform: translate(-50%, 0); }   /* messages rise in softly and sink out (JP 2026-11-28) */
+@media (prefers-reduced-motion: reduce) { .t-toast { transition: opacity .2s; transform: translateX(-50%); } }
+.t-toast.undo { pointer-events: auto; display: flex; align-items: center; gap: 12px; }
+.t-undo { border: 0; background: none; color: inherit; font: inherit; font-weight: 700; text-decoration: underline; padding: 4px 2px; cursor: pointer; }
+.t-log li { font-size: 14px; min-height: 0; padding: 9px 14px; }
+.t-row2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.t-hide { display: none !important; }
+.t-printonly { display: none; }
+@media print {
+  body { background: #fff; color: #000; } #app { padding: 0; max-width: none; }
+  .t-tabs, .t-noprint, .t-toast, .t-sheetbg, .t-top { display: none !important; }
+  .t-card, .t-list { border: 1px solid #ccc; background: #fff; break-inside: avoid; } .t-card h2, .t-title h1 { color: #000; }
+  .t-chip { border: 1px solid #999; background: #fff; color: #000; } .t-printonly { display: block; color: #555; font-size: 12px; margin-top: 18px; }
+}
+.t-pick label:has(input:focus-visible) { outline: 2px solid var(--acc); outline-offset: 2px; }
+/* Documents: an open project or requirements list gets the whole screen */
+body.dc-full .t-dhead, body.dr-full .t-dhead { display: none; }
+/* on a PC the top bar (search, teams, settings) stays inside a project too – only the page's title and tabs go (audit 2026-11-29) */
+@media (min-width: 1000px) { body.dc-full .t-dhead, body.dr-full .t-dhead { display: block; } body.dc-full .t-dhead > :not(.t-top), body.dr-full .t-dhead > :not(.t-top) { display: none; } }
+html.tz-wide body.dc-full .t-dhead, html.tz-wide body.dr-full .t-dhead { display: block; } html.tz-wide body.dc-full .t-dhead > :not(.t-top), html.tz-wide body.dr-full .t-dhead > :not(.t-top) { display: none; }
+.dc-host { margin: 0 -4px; }
+/* more than one team: the switch button sits by Settings; the list of teams in its sheet */
+.t-topr { display: inline-flex; gap: 8px; margin-left: auto; }
+.t-teams { margin: 12px 0; }
+.t-teams .t-row { width: 100%; }
+.t-teams + .t-btn + .t-btn { margin-top: 8px; }
+.t-btn.t-danger { color: var(--bad); border-color: var(--bad); }
+.t-btn.t-danger[type="submit"] { background: var(--bad); color: #fff; }
+.t-news ul { margin: 6px 0 4px; padding-left: 18px; }
+.t-news li { margin: 2px 0; }
+.t-news .t-btn { margin-top: 8px; }
+.t-srch input { width: 100%; min-height: 44px; font-size: 16px; }
+a.t-icon { text-decoration: none; }
+.t-qwait { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(76px + env(safe-area-inset-bottom)); z-index: 60; background: var(--warn-soft); color: var(--warn); border: 1px solid var(--warn); border-radius: 999px; padding: 6px 14px; font-size: 13px; font-weight: 600; white-space: nowrap; }
+/* files, upload links, push, projects and the week (2026-11-15) */
+.t-acts2 { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 12px; }
+.t-acts2 + .t-btn { margin-top: 12px; }   /* the upload-link button stands apart from Add files / Take a photo (JP 2026-11-17) */
+.t-acts2 > .t-btn { flex: 1 1 140px; }
+.t-sub { margin: 14px 4px 6px; font-size: 13px; color: var(--muted, #9aa0aa); font-weight: 600; }
+.t-upl h2 { margin-bottom: 2px; }
+/* the upload link card (JP 2026-11-25): link buttons small beside the title, file buttons at the bottom, an eye and a download per file */
+.t-uph { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; }
+.t-uph h2 { margin: 6px 0 2px; }
+.t-uphb { display: flex; gap: 8px; flex-wrap: wrap; }
+.t-uprow { gap: 6px !important; padding-right: 8px !important; }
+.t-icon.t-icsm { width: 40px; height: 40px; border-radius: 10px; background: none; color: var(--muted); }
+.t-icon.t-icsm:hover { background: var(--card); color: var(--ink); }
+.t-icon.t-icsm svg { width: 20px; height: 20px; }
+.t-upacts { margin-top: 12px; }
+.t-upall { display: inline-flex; align-items: center; gap: 6px; margin-top: 10px; }
+.t-upall svg { width: 16px; height: 16px; }
+.t-switch { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line, rgba(255,255,255,.1)); border-bottom: 1px solid var(--line, rgba(255,255,255,.1)); margin: 8px 0 12px; }
+.t-switch > span { flex: 1; display: grid; gap: 2px; }
+.t-switch small { color: var(--muted, #9aa0aa); font-size: 12px; }
+.t-switch input { width: 24px; height: 24px; min-height: 0; padding: 0; flex: none; accent-color: var(--acc); }
+/* opening a file in place, and the upload inbox (2026-11-15) */
+.t-sheet-wide { max-width: min(960px, 100vw); width: 100%; }
+.t-prevh { overflow-wrap: anywhere; }
+.t-prevmsg { margin: 4px 0 8px; padding: 8px 10px; border-radius: 10px; background: var(--card2, rgba(255,255,255,.05)); white-space: pre-wrap; font-size: 14px; }
+.t-prev { margin: 10px 0; border-radius: 12px; overflow: hidden; background: rgba(255,255,255,.04); min-height: 120px; display: grid; place-items: center; }
+.t-prev img, .t-prev video { display: block; max-width: 100%; max-height: calc(var(--tvh, 1vh) * 70); margin: 0 auto; object-fit: contain; }
+.t-prev iframe { width: 100%; height: calc(var(--tvh, 1vh) * 70); border: 0; background: #fff; }
+.t-prev pre { width: 100%; max-height: calc(var(--tvh, 1vh) * 60); overflow: auto; margin: 0; padding: 12px; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.t-prev > .t-small { padding: 0 12px 10px; justify-self: start; }
+.t-upb { display: block !important; padding: 8px 0; }
+.t-upbh { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
+.t-upcount:empty { display: none; }
+/* clocking in (Phase G): a card on Overview with the running time; equal-width digits for numbers; status tags like cmd's */
+.t-num { font-variant-numeric: tabular-nums; }
+.t-clock .t-clockrow { display: flex; align-items: center; gap: 12px; }
+.t-clock .t-clockcmd { display: flex; align-items: center; gap: 6px; margin-top: 10px; font-size: .86em; color: var(--acc, currentColor); }
+.t-clock .t-clockcmd svg { width: 15px; height: 15px; flex: none; }
+.t-clock .grow { display: grid; gap: 2px; min-width: 0; }
+.t-clock .grow small { color: var(--muted); font-size: 13px; }
+.t-clock.on { border-color: color-mix(in srgb, var(--acc) 45%, var(--line)); }
+.t-clock .t-btn { flex: none; min-height: 44px; }
+.t-switch.t-inline { margin: 0; border: 0; padding: 6px 0; }
+.t-clockppl li { padding: 0; }
+.t-hours li { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.t-tag { display: inline-flex; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--acc-soft); color: var(--acc); vertical-align: middle; }
+.t-tag.ok { background: var(--acc-soft); color: var(--acc); }
+.t-tag.warn { background: var(--warn-soft); color: var(--warn); }
+.t-tag.bad { background: var(--bad-soft); color: var(--bad); }
+/* Import from /cmd folded once Documents has content; short windows get a smaller top and tab bar (JP 2026-11-16 – heavy to use) */
+.t-imp { margin: 6px 0 10px; font-size: 14px; }
+.t-imp > summary { cursor: pointer; color: var(--acc); min-height: 32px; display: inline-flex; align-items: center; }
+.t-imp[open] > summary { margin-bottom: 6px; }
+@media (max-height: 720px) and (min-width: 700px) {
+  .t-title p:not(.t-keep) { display: none; }
+  .t-title h1 { font-size: 24px; margin-bottom: 4px; }
+  .t-tabs { padding-top: 4px; padding-bottom: calc(env(safe-area-inset-bottom) + 4px); }
+  .t-tabs button { min-height: 40px; padding: 3px 0; font-size: 12px; }
+}
+/* access (2026-11-16): what each role may do, and who sees which projects */
+.t-acc summary { display: flex; align-items: baseline; gap: 8px; cursor: pointer; list-style: none; }
+.t-acc summary::-webkit-details-marker { display: none; }
+.t-acc summary b { font-size: 16px; }
+.t-mxw { overflow-x: auto; margin: 0 -4px; }
+.t-mx { width: 100%; border-collapse: collapse; font-size: 14px; }
+.t-mx th, .t-mx td { padding: 6px 6px; border-bottom: 1px solid var(--line); text-align: center; vertical-align: middle; }
+.t-mx th:first-child, .t-mx td:first-child { text-align: left; }
+.t-mx thead th { font-size: 12px; font-weight: 600; opacity: .75; }
+.t-mx input[type=checkbox] { width: 18px; height: 18px; }
+.t-mxp td:first-child { white-space: nowrap; }
+.t-mxp select { font-size: 13px; padding: 4px; max-width: 150px; }
+.t-mxp select.set { outline: 2px solid currentColor; outline-offset: -2px; }
+
+/* projects at a glance (2026-11-16): a card per project, a bar split by status and the counts behind it */
+.t-projs { display: grid; gap: 10px; }
+.t-proj { display: grid; gap: 10px; padding: 14px 16px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; color: var(--ink); text-decoration: none; }
+.t-proj:hover { border-color: var(--acc); }
+.t-proj:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+.t-ptop { display: flex; align-items: flex-start; gap: 12px; }
+.t-ptop .grow { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.t-ptop .grow b { font-size: 16px; overflow-wrap: anywhere; }
+.t-ptop small, .t-pbig small { color: var(--muted); font-size: 13px; }
+.t-pbig { display: grid; justify-items: end; flex: none; line-height: 1.15; }
+.t-pbig b { font-size: 22px; }
+.t-pbig.all b { color: var(--acc); }
+.t-num { font-variant-numeric: tabular-nums; }
+.t-pbar { display: flex; height: 10px; border-radius: 6px; overflow: hidden; gap: 2px; background: var(--card2); }
+.t-pbar i, .t-pkeys i { display: block; min-width: 3px; }
+.t-pkeys { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; color: var(--muted); }
+.t-pkeys span { display: inline-flex; align-items: center; gap: 6px; }
+.t-pkeys b { color: var(--ink); font-weight: 600; }
+.t-pkeys i { width: 9px; height: 9px; border-radius: 3px; min-width: 0; }
+.s-ok { background: var(--acc); } .s-cmt { background: color-mix(in srgb, var(--acc) 55%, var(--warn)); } .s-recv { background: repeating-linear-gradient(135deg, var(--blue) 0 2px, transparent 2px 5px); }   /* to check: striped, so a project at 0 % no longer looks full (audit 2026-11-29) */ .s-rej { background: var(--bad); } .s-missing { background: rgba(127, 127, 127, .35); } .s-na { background: transparent; border: 1px solid rgba(127, 127, 127, .5); }
+.t-pdue { font-size: 13px; color: var(--muted); }
+.t-pdue.t-warn { color: var(--warn); font-weight: 600; }
+/* A computer gets a computer layout (JP 2026-11-17 11:43 "looks like it's for the phone"): the tabs become a menu on the left,
+   the page uses the width (up to 1680 px – JP 2026-11-28 "give me a PC layout"; 1200 left a quarter of a laptop empty; on a wider screen it stands in the middle of the space beside the menu; % not vw, so it follows the page zoom), the Overview has two columns, Documents its full width. The phone is unchanged. */
+.t-cols { display: block; }
+@media (min-width: 1000px) {
+  #app { max-width: 1680px; margin: 0 auto 0 max(232px, calc((100% - 1680px) / 2 + 116px)); padding: 28px 32px 48px; }
+  .t-tabs { top: 0; bottom: 0; left: 0; right: auto; width: 208px; flex-direction: column; justify-content: flex-start; gap: 4px; padding: 88px 12px 16px; border-top: 0; border-right: 1px solid var(--line); background: var(--bg); }
+  .t-tabs button { flex: 0 0 auto; max-width: none; width: 100%; flex-direction: row; justify-content: flex-start; gap: 12px; min-height: 44px; padding: 0 14px; font-size: 15px; }
+  .t-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 24px; align-items: start; }
+  .t-col > .t-h:first-child { margin-top: 0; }
+  .t-toast { bottom: 24px; left: calc(50% + 104px); }
+  .t-screen p, .t-form { max-width: 420px; }
+}
+@media (min-width: 1400px) { .t-cols { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); } }
+
+/* the empty Requirements card stays hidden until a project's Requirements step is open (JP 2026-11-17 19:49) */
+#wkDocReq.dc-gone, #wkDocCtl.dc-gone { display: none !important; }
+/* Team tab on a computer: two columns, a smaller Invite button (JP 2026-11-17 20:11) */
+@media (min-width: 1000px) {
+  .t-tcols { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important; }
+  .t-tcols .t-inv { width: auto; display: inline-flex; padding: 0 22px; }
+  .t-tcols .t-col > .t-card:first-child, .t-tcols .t-col > details:first-child { margin-top: 0; }
+}
+.t-logall { margin-top: 10px; }
+.t-sheet-log .t-log { max-height: calc(var(--tvh, 1vh) * 60); overflow: auto; }
+/* the meeting editor as a popup (JP 2026-11-17 21:39); popups leave the menu free and blur what is behind them (21:39/21:43) */
+.t-edov { position: fixed; inset: 0; z-index: 15; display: flex; align-items: flex-start; justify-content: center; padding: 24px 16px; overflow: auto; overscroll-behavior: contain; background: rgba(0, 0, 0, .45); }
+.t-edsheet { width: min(640px, 100%); margin: auto 0; background: var(--bg); border: 1px solid var(--line); border-radius: 20px; padding: 6px 20px 22px; box-shadow: 0 20px 60px rgba(0, 0, 0, .45); }
+.t-edsheet .t-form { max-width: none; }
+.t-edsheet .t-top { margin-bottom: 0; }
+html.t-modal, html.dcn-modal { overflow: hidden; }   /* also behind Documentation's popups – the page and the popup each showed a scrollbar (2026-11-26) */
+@media (max-width: 699px) { .t-edov { padding: 0; } .t-edsheet { border-radius: 0; border: 0; min-height: 100%; padding-bottom: calc(env(safe-area-inset-bottom) + 24px); } }
+@media (max-width: 699px) { .t-edov, .t-sheetbg, .dcn-ov, .dx-tov, .fdz-ov { -webkit-backdrop-filter: blur(5px); backdrop-filter: blur(5px); } }   /* the blur behind a popup only on phones: on a big screen it was redrawn every frame and made popups stutter (JP 2026-11-25) */
+@media (min-width: 700px) { .dcn-ov, .dx-tov, .fdz-ov { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; } .t-sheetbg, .t-edov, .dcn-ov, .dx-tov { background-color: rgba(0, 0, 0, .5); } }
+@media (min-width: 1000px) {
+  .t-edov, .t-sheetbg, .dcn-ov, .dx-tov, .fdz-ov { padding-left: calc(208px + 16px) !important; }
+}
+/* the side menu's width for popups that share cmd's rules (the plan check, 2026-11-18) */
+@media (min-width: 1000px) { :root { --sn-pad: 208px; } }
+@media (min-width: 760px) { html.xv-on::after { content: ""; position: fixed; inset: 0; z-index: 1999; background: rgba(0, 0, 0, .5); pointer-events: none; } }
+/* switching team (JP 2026-11-19 21:41) */
+.t-sw { position: fixed; inset: 0; z-index: 200; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; background: var(--bg); animation: t-sw-in .25s ease both; }
+.t-sw.out { animation: t-sw-out .25s ease both; pointer-events: none; }
+.t-sw-mark { position: relative; width: 112px; height: 112px; display: grid; place-items: center; }
+.t-sw-mark svg { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); }
+.t-sw-bg { fill: var(--acc-soft); stroke: none; }
+.t-sw-ring { fill: none; stroke: var(--acc); stroke-width: 5; stroke-linecap: round; stroke-dasharray: 327; stroke-dashoffset: 327; animation: t-sw-draw .6s cubic-bezier(.65, 0, .35, 1) .05s forwards, t-sw-spin 1.4s linear .65s infinite; transform-origin: 60px 60px; }
+.t-sw-mark b { position: relative; font-size: 34px; font-weight: 700; letter-spacing: -.02em; color: var(--acc); animation: t-sw-pop .35s cubic-bezier(.2, .9, .3, 1.3) .1s both; }
+.t-sw-name { margin: 0; font-size: 24px; font-weight: 700; color: var(--head); letter-spacing: -.01em; text-align: center; padding: 0 20px; }
+.t-sw-name span { display: inline-block; animation: t-sw-up .3s cubic-bezier(.2, .8, .2, 1) both; animation-delay: calc(.15s + min(var(--i) * 14ms, .3s)); }
+@keyframes t-sw-in { from { opacity: 0; } }
+@keyframes t-sw-out { to { opacity: 0; transform: scale(1.03); } }
+@keyframes t-sw-draw { to { stroke-dashoffset: 60; } }
+@keyframes t-sw-spin { from { transform: rotate(0); } to { transform: rotate(360deg); } }
+@keyframes t-sw-pop { from { opacity: 0; transform: scale(.6); } }
+@keyframes t-sw-up { from { opacity: 0; transform: translateY(10px); } }
+@media (prefers-reduced-motion: reduce) { .t-sw, .t-sw.out, .t-sw-ring, .t-sw-mark b, .t-sw-name span { animation: none; } .t-sw-ring { stroke-dashoffset: 60; } }
+/* Settings in groups (JP 2026-11-19 22:55) */
+.t-seth { margin: 16px 0 8px; }
+.t-setsec { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 2px; }
+.t-setsec .t-h { font-size: 12px; }
+.t-set2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
+@media (max-width: 420px) { .t-set2 { grid-template-columns: 1fr; } }
+.t-setrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; }
+.t-setrow > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.t-setrow small { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.t-setbtns > .t-btn { flex: 0 1 auto; }
+.t-setdel { margin-top: 10px; }
+.t-setfoot { margin: 18px 0 12px; }
+
+/* welcome guide (2026-11-20) */
+.t-welcome h2 { margin-bottom: 4px; }
+.t-wsteps { list-style: none; margin: 12px 0; padding: 0; display: grid; gap: 10px; }
+.t-wsteps li { display: flex; gap: 10px; align-items: flex-start; }
+.t-wsteps li > svg, .t-wsteps li > i { flex: none; width: 20px; height: 20px; margin-top: 2px; color: var(--acc); }   /* an svg with no size filled the card (seen live 2026-11-20) */
+.t-wsteps span { display: flex; flex-direction: column; }
+.t-wsteps small { color: var(--muted, #8a94a3); }
+.t-late { color: var(--bad); font-weight: 600; margin: 4px 0 0; }
+/* close buttons in Documentation: just the X, no circle, tucked into the top corner (JP 2026-11-23 "remove the circle … put the x in the proper position") */
+.dc-host .icon-btn:has(> i.bi-x-lg), .dc-host .icon-btn:has(> i.bi-x-lg):hover { border-color: transparent; background: transparent; box-shadow: none; }
+.dc-host .icon-btn:has(> i.bi-x-lg) { width: 40px; height: 40px; margin: -6px -10px -6px 0; color: var(--muted, currentColor); }
+.dc-host .icon-btn:has(> i.bi-x-lg):hover { color: var(--text); }
+.dc-host .icon-btn:has(> i.bi-x-lg) > i { font-size: 20px; }
+
+/* the way to /cmd: a small link on the right, not a back arrow (JP 2026-11-23) */
+.t-tocmd { display: inline-flex; align-items: center; height: 40px; box-sizing: border-box; padding: 0 10px; border: 1px solid var(--line); border-radius: 999px; font-size: 13px; color: var(--muted); text-decoration: none; }
+.t-tocmd:hover { color: var(--acc); border-color: var(--acc); }
+
+/* the team's colours (admins, Settings) */
+.t-pals { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 6px; }
+.t-pal { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 12px 0 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); color: var(--ink); font: inherit; font-size: 14px; cursor: pointer; }
+.t-pal[aria-checked="true"] { border: 2px solid var(--acc); padding: 0 11px 0 7px; font-weight: 600; }
+.t-palsw { width: 22px; height: 22px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .12); }
+
+/* the Team-wide check (JP 2026-11-23) */
+/* one font: Documentation's buttons and fields follow Team's font, not cmd's */
+.dc-host button, .dc-host .pill-btn, .dc-host .text-btn, .dc-host .dc-chip, .dc-host input, .dc-host select, .dc-host textarea, .dc-host label { font-family: inherit; }
+/* drop-downs: our own arrow, the same distance from the edge as the text (the browser's sat squeezed against the border) */
+select { -webkit-appearance: none; appearance: none; padding-right: 42px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23575762' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' d='M3.5 6l4.5 4.5L12.5 6'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 15px center; background-size: 14px 14px; }
+:root[data-theme="dark"] select { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23b3b3bd' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' d='M3.5 6l4.5 4.5L12.5 6'/%3E%3C/svg%3E"); }
+select[multiple] { background-image: none; padding-right: 14px; }
+.t-mxp select { padding-right: 28px; background-position: right 8px center; }
+
+/* settings in tabs, one divider per row (JP 2026-11-23 "clean the settings") */
+.t-settabs { display: flex; gap: 4px; padding: 4px; margin: 4px 0 6px; background: var(--card2); border-radius: 12px; }
+.t-settab { flex: 1; min-height: 38px; border: 0; border-radius: 9px; background: transparent; color: var(--muted); font: inherit; font-weight: 600; cursor: pointer; }
+.t-settab.on { background: var(--card); color: var(--ink); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+.t-sheet-set { height: min(760px, calc(var(--tvh, 1vh) * 92)); overflow: hidden; }   /* same size on every tab, so it does not jump (JP 2026-11-24) */
+.t-sheet-set > h2, .t-sheet-set > .t-settabs, .t-sheet-set > .t-btn { flex: none; }
+.t-setbody { flex: 1 1 auto; min-height: 0; overflow: auto; padding-bottom: 8px; margin: 0 -4px; padding-left: 4px; padding-right: 4px; }
+.t-setbody > .t-set2 { margin-top: 14px; }
+.t-setbody .t-switch, .t-setbody .t-setrow { margin: 0; border-top: 0; border-bottom: 1px solid var(--line); padding: 12px 0; }
+.t-setbody .t-h { margin: 22px 0 4px; }
+.t-setbody .t-clockppl .t-switch { border-bottom: 0; padding: 8px 0; }
+.t-setbody .t-setbtns { margin-top: 12px; }
+
+/* calm opening for Team's own sheets and a soft fade between pages (JP 2026-11-25) – see the same rules for Documentation in dc.css */
+@keyframes t-ov-in { from { opacity: 0; } }
+@keyframes t-sh-in { from { opacity: 0; transform: translateY(10px) scale(.98); } }
+@keyframes t-view-in { from { opacity: 0; } }
+/* smoother (JP 2026-11-27 12:43): the same timing as Documentation's popups */
+.t-sheetbg, .t-edov { animation: t-ov-in .24s cubic-bezier(.2, .6, .3, 1) both; }
+.t-sheetbg > .t-sheet, .t-edov > .t-edsheet { animation: t-sh-in .34s cubic-bezier(.16, 1, .3, 1) both; }
+#app.t-enter > :not(.t-tabs) { animation: t-view-in .26s cubic-bezier(.2, .6, .3, 1) both; }
+.ov-still, .ov-still > * { animation: none !important; }
+.ov-wait, .ov-wait > * { animation-play-state: paused !important; }
+html.t-still :is(.t-sheetbg, .t-edov, .dcn-ov, .dx-tov, .fdz-ov, .dc-enter, #app.t-enter), html.t-still :is(.t-sheetbg, .t-edov, .dcn-ov, .dx-tov, .fdz-ov, .dc-enter, #app.t-enter) > * { animation: none !important; }
+@keyframes ov-out { to { opacity: 0; } }
+@keyframes sh-out { to { opacity: 0; transform: translateY(6px) scale(.985); } }
+.ov-ghost { pointer-events: none !important; }
+.ov-ghost.ov-ghost { animation: ov-out .18s cubic-bezier(.4, 0, 1, 1) both !important; }   /* a closed popup fades away (2026-11-26) */
+.ov-ghost.ov-ghost > * { animation: sh-out .18s cubic-bezier(.4, 0, 1, 1) both !important; }   /* held until the popup or page has been drawn (2026-11-26) */
+html, body { scrollbar-gutter: stable; }   /* a page that grows past the screen doesn't jump sideways when its scrollbar appears */
+@media (prefers-reduced-motion: reduce) { .t-sheetbg, .t-edov, .t-sheetbg > .t-sheet, .t-edov > .t-edsheet, #app.t-enter > :not(.t-tabs) { animation: none !important; } }
+.t-upd { position: fixed; left: 50%; top: calc(env(safe-area-inset-top) + 12px); transform: translateX(-50%); z-index: 2147482200; border: 0; border-radius: 999px; padding: 10px 18px; background: var(--acc); color: var(--acc-ink); font: inherit; font-weight: 600; box-shadow: 0 8px 24px rgba(0, 0, 0, .2); cursor: pointer; }
+
+
+/* a laptop shown at 200 % is under 1000 px wide, so the media queries give it the tablet layout – but scaled down it has room for the
+   PC layout: html.tz-wide (set by __teamFit when the width divided by the zoom is 1000 px or more) gives it the side menu and the wide
+   column (JP 2026-11-25 18:37 – the step names were cut off) */
+html.tz-wide #app { max-width: 1680px; margin: 0 auto 0 max(232px, calc((100% - 1680px) / 2 + 116px)); padding: 28px 32px 48px; }
+html.tz-wide .t-tabs { top: 0; bottom: 0; left: 0; right: auto; width: 208px; flex-direction: column; justify-content: flex-start; gap: 4px; padding: 88px 12px 16px; border-top: 0; border-right: 1px solid var(--line); background: var(--bg); }
+html.tz-wide .t-tabs button { flex: 0 0 auto; max-width: none; width: 100%; flex-direction: row; justify-content: flex-start; gap: 12px; min-height: 44px; padding: 0 14px; font-size: 15px; }
+html.tz-wide .t-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 24px; align-items: start; }
+html.tz-wide .t-col > .t-h:first-child { margin-top: 0; }
+html.tz-wide .t-toast { bottom: 24px; left: calc(50% + 104px); }
+html.tz-wide .t-screen p, html.tz-wide .t-form { max-width: 420px; }
+html.tz-wide .t-tcols { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important; }
+html.tz-wide .t-tcols .t-inv { width: auto; display: inline-flex; padding: 0 22px; }
+html.tz-wide .t-tcols .t-col > .t-card:first-child, html.tz-wide .t-tcols .t-col > details:first-child { margin-top: 0; }
+html.tz-wide .t-edov, html.tz-wide .t-sheetbg, html.tz-wide .dcn-ov, html.tz-wide .dx-tov, html.tz-wide .fdz-ov { padding-left: calc(208px + 16px) !important; }
+html.tz-wide { --sn-pad: 208px; }
+/* Save stays in reach in the editors on a low screen (review 15): the row with the submit button sticks to the bottom while you scroll */
+.t-edsheet .t-form > .t-btns:has(> [type="submit"]) { position: sticky; bottom: 0; z-index: 2; background: var(--bg); box-shadow: 0 -10px 12px -8px var(--bg); }
+.t-edsheet .t-form > [type="submit"] { position: sticky; bottom: 10px; z-index: 2; box-shadow: 0 0 0 10px var(--bg), 0 -14px 12px -4px var(--bg); }   /* the button keeps its own colour – a light background here made "Lagre" white on grey (found 2026-11-28) */
+.t-edsheet .t-form > .t-btns:has(> [type="submit"]) { padding: 10px 0; margin-bottom: 0; }
+.t-edsheet .t-form > [type="submit"] { margin-bottom: 0; }
+.t-setrow > .t-btn, .t-setrow > label.t-btn { align-self: center; flex: none; }   /* a long hint beside it never stretches the button (review 19) */
+/* settings switches look like switches – one kind of control (live review 2026-11-25: bare checkboxes next to a "Slå på" button) */
+.t-switch input[type="checkbox"] { -webkit-appearance: none; appearance: none; width: 44px; height: 26px; border-radius: 13px; background: var(--line, rgba(127,127,127,.35)); position: relative; cursor: pointer; transition: background var(--dur-1, .15s); border: 0; margin: 0; }
+.t-switch input[type="checkbox"]::before { content: ''; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.3); transition: transform var(--dur-1, .15s); }
+.t-switch input[type="checkbox"]:checked { background: var(--acc); }
+.t-switch input[type="checkbox"]:checked::before { transform: translateX(18px); }
+.t-switch input[type="checkbox"]:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+.t-switch input[type="checkbox"]:disabled { opacity: .5; cursor: default; }
+@media (prefers-reduced-motion: reduce) { .t-switch input[type="checkbox"], .t-switch input[type="checkbox"]::before { transition: none; } }
+/* search: the matching lines under their project */
+.t-srline .t-row { padding-left: 28px; }
+.t-srline .t-code { font-variant-numeric: tabular-nums; font-weight: 600; min-width: 3.2em; color: var(--muted); }
+.t-srline.t-small { padding: 4px 0 8px 28px; color: var(--muted); list-style: none; }
+/* the access card shows it opens, like the other folded cards (live review 2026-11-25) */
+.t-acc summary { align-items: center; }
+.t-acc summary::after { content: ''; margin-left: auto; width: 7px; height: 7px; border-right: 2px solid var(--muted, #9aa0aa); border-bottom: 2px solid var(--muted, #9aa0aa); transform: rotate(-45deg); transition: transform var(--dur-1, .15s); flex: none; }
+.t-acc[open] summary::after { transform: rotate(45deg); }
+@media (prefers-reduced-motion: reduce) { .t-acc summary::after { transition: none; } }
+/* on a big screen "New meeting" / "New action" are buttons, not bars across the page – like "Invite someone" (live review 2026-11-25) */
+@media (min-width: 1000px) { .t-btn.wide[data-act="newMeeting"], .t-btn.wide[data-act="newAction"] { width: auto; padding-left: 22px; padding-right: 22px; } }
+html.tz-wide .t-btn.wide[data-act="newMeeting"], html.tz-wide .t-btn.wide[data-act="newAction"] { width: auto; padding-left: 22px; padding-right: 22px; }
+/* Team's tab above already says Projects: the card's own title is only for screen readers (live review 2026-11-25) */
+.dc-host .card-head h2.dc-h2-tab { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.dc-host .card-head:has(h2.dc-h2-tab) { justify-content: flex-end; }
+/* screens without the side menu (sign-in, unlock, "not in this team") stand in the middle of the window – the room kept
+   for the menu pushed them to the right (JP 2026-11-25 22:01) */
+@media (min-width: 1000px) { #app:has(> .t-screen) { margin-left: auto; margin-right: auto; } }
+html.tz-wide #app:has(> .t-screen) { margin-left: auto; margin-right: auto; }
+.t-screen .t-alt { margin-top: 10px; }
+.t-locknote { color: var(--warn, #b26b00); font-weight: 600; }
+.t-setrow select[data-lockmin], .t-setrow select[data-acclen] { flex: none; width: auto; min-width: 9em; }
+.t-authbar { position: fixed; left: 50%; transform: translateX(-50%); top: calc(env(safe-area-inset-top) + 10px); z-index: 60; display: flex; align-items: center; gap: 12px; max-width: min(640px, calc(100vw - 24px)); padding: 10px 12px 10px 16px; border-radius: 14px; background: var(--bad-soft, #fde2df); color: var(--bad, #a3261b); box-shadow: 0 8px 24px rgba(0,0,0,.18); font-size: 14px; }
+.t-authbar .t-btn { flex: none; }
+/* Settings → Requests (2026-11-26): a count on the gear and on the tab when someone waits to join one of your teams */
+.t-icon[data-act=settings], .t-settab { position: relative; }
+.t-rqn { position: absolute; top: 2px; right: 2px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--bad); color: #fff; font-size: 12px; font-weight: 700; line-height: 18px; text-align: center; pointer-events: none; }
+.t-settab .t-rqn { position: static; display: inline-block; margin-left: 5px; vertical-align: 1px; }
+.t-settab { flex: 1 1 auto; min-width: 0; padding: 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t-rq h2 { margin-bottom: 2px; }
+.t-rqlink { display: flex; justify-content: space-between; align-items: center; width: 100%; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+/* six tabs for an admin (You, The team, Members, Roles, Account, Requests): on a phone they scroll sideways, the open one in view */
+.t-settabs { overflow-x: auto; scrollbar-width: none; }
+.t-settabs::-webkit-scrollbar { display: none; }
+.t-settab { flex: 1 0 auto; overflow: visible; }
+/* a locked team's request: the passcode box stands out, so it's clear where to type (JP 2026-11-26 14:10) */
+.t-rqpass { margin: 12px 0 4px; padding: 12px; border-radius: 12px; background: var(--card); border: 2px solid var(--acc); }
+.t-rqpass p { margin: 0 0 10px; font-size: 14px; color: var(--ink); }
+.t-rqpass input { border-color: var(--acc); }
+/* the welcome card is compact (2026-11-26): "Got it" beside the title, the five parts side by side where there is room */
+.t-whead { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.t-whead .t-btn { flex: none; }
+.t-welcome .t-wsteps { gap: 8px 18px; margin: 10px 0 2px; }
+.t-welcome .t-wsteps small { font-size: 13px; }
+@media (min-width: 700px) { .t-welcome .t-wsteps { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); } }
+html.tz-wide .t-welcome .t-wsteps { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+
+/* one look across Team and Documentation (JP 2026-11-26 20:55 "fix em all"): section headings the same size and weight everywhere,
+   a project page has the same big title as Team's pages, project names the same in every list */
+.t-h, .dc-host .fdv-h, .dc-host .dcn-sec, .dc-host .dcn-shared small { font-size: 12px; font-weight: 600; letter-spacing: .06em; }
+.dc-host .fdv-title h2 { font-size: 26px; letter-spacing: -.02em; color: var(--head); }
+.dc-host .dx-row .kit-main b, .dc-host .dx-row .kit-main strong { font-size: 16px; font-weight: 700; }
+
+.t-uptop { display: flex; justify-content: flex-end; margin: 0 0 12px; }   /* New upload link, top right like New project (2026-11-27) */
+/* PC: Settings a little taller and wider (still one height on every tab), the meeting editor in two columns so it fits without scrolling (JP 2026-11-28 23:09) */
+@media (min-width: 1000px) {
+  .t-sheet-set { height: min(980px, calc(var(--tvh, 1vh) * 94)); max-width: 620px; }
+  .t-edsheet { width: min(1000px, 100%); }
+  .t-edsheet .t-form { display: grid; grid-template-columns: 1fr 1fr; column-gap: 18px; align-items: start; }
+  .t-edsheet .t-form > :is(.t-err, .t-btn, .t-btns, .t-top, p, .t-h) { grid-column: 1 / -1; }
+}
+html.tz-wide .t-sheet-set { height: min(980px, calc(var(--tvh, 1vh) * 94)); max-width: 620px; }
+html.tz-wide .t-edsheet { width: min(1000px, 100%); }
+html.tz-wide .t-edsheet .t-form { display: grid; grid-template-columns: 1fr 1fr; column-gap: 18px; align-items: start; }
+html.tz-wide .t-edsheet .t-form > :is(.t-err, .t-btn, .t-btns, .t-top, p, .t-h) { grid-column: 1 / -1; }
+/* "Continue where you left off" on Oversikt (JP 2026-11-29 15:46) */
+.t-here { position: relative; }
+.t-here .t-h { margin: 0 0 6px; }
+.t-here h2 { margin: 0 44px 2px 0; overflow-wrap: anywhere; }
+.t-herel { margin: 0 0 6px; }
+.t-here .t-small { margin: 0 0 10px; }
+.t-herex { position: absolute; top: 10px; right: 10px; width: 36px; min-width: 36px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
+.t-herex::after { content: ''; position: absolute; inset: -4px; }   /* 44 px to tap, the small button's look */
+.t-herex svg { width: 16px; height: 16px; }
+/* the DWG viewer shows only the drawing – its command line, edit toolbar, notices and axis icon are hidden (JP 2026-11-30) */
+.dx-dwg .ml-cli-container, .dx-dwg .ml-ui-shortcut-toolbar-shell, .dx-dwg .ml-ui-notification-center, .dx-dwg .ml-ucs-icon { display: none !important; }
+.dx-dwg canvas { outline: none; cursor: grab; }
+.dx-dwg canvas:active { cursor: grabbing; }
+.dx-dwgpv { margin: 8px 0; text-align: center; }
+.dx-dwgpv img { max-width: 100%; max-height: calc(var(--tvh, 1vh) * 50); background: #fff; border-radius: 8px; }
+.dx-dwgask { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+.dx-dwg canvas { touch-action: none; }
+.dx-dwgz { position: absolute; right: 10px; bottom: 10px; display: flex; gap: 6px; align-items: center; padding: 4px; border-radius: 12px; background: rgba(255,255,255,.92); box-shadow: 0 1px 6px rgba(0,0,0,.18); z-index: 2; }
+.dx-dwgz .icon-btn, .dx-dwgz .pill-btn { color: #222; }

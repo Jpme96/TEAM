@@ -1,0 +1,2052 @@
+/* Team – meetings, actions and the team, end-to-end encrypted.
+   How the keys work:
+   - The team key (AES-GCM) encrypts every record on the device. The server never sees it.
+   - Each member has their own key pair (ECDH P-256). The private key is locked with their passcode before it is
+     stored on the server (so a new device can unlock with the passcode); on this device it is kept in IndexedDB.
+   - An admin's device wraps the team key for a new member's public key when it approves them. Removing someone
+     makes a new team key (a new "epoch") that only the others get.
+   No part of /cmd is loaded here. */
+/* the address of the owner's own /cmd dashboard, if there is one (links to it and hours sent to its flex time) – empty: none */
+var TEAM_CMD = '';
+/* the look: light by default, dark or "like the device" as a choice (JP 2026-11-19) – set before anything is drawn */
+/* switching team (JP 2026-11-19 21:41): a short transition – the team's initials in a ring that draws itself, its name coming in letter by letter –
+   shown on the click, kept through the reload (sessionStorage, the name only) and faded out once the new team is on screen */
+window.__teamSwitch = function (name) {
+  var old = document.getElementById('tSwitch'); if (old) old.remove();
+  var nm = String(name || 'Team').slice(0, 60), ini = nm.split(/\s+/).filter(Boolean).slice(0, 2).map(function (w) { return w[0]; }).join('').toUpperCase() || 'T';
+  var esc = function (x) { return String(x).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
+  var el = document.createElement('div'); el.id = 'tSwitch'; el.className = 't-sw'; el.setAttribute('role', 'status');
+  el.innerHTML = '<div class="t-sw-mark" aria-hidden="true"><svg viewBox="0 0 120 120"><circle class="t-sw-bg" cx="60" cy="60" r="52"></circle><circle class="t-sw-ring" cx="60" cy="60" r="52"></circle></svg><b>' + esc(ini) + '</b></div>' +
+    '<p class="t-sw-name">' + nm.split('').map(function (c, i) { return '<span style="--i:' + i + '">' + (c === ' ' ? '&nbsp;' : esc(c)) + '</span>'; }).join('') + '</p>';
+  el._t0 = Date.now();
+  el.addEventListener('click', function () { el._skip = true; window.__teamSwitchDone(); });   /* a tap skips it */
+  document.body.appendChild(el);
+  return el;
+};
+/* it stays a little while when the page opens (JP 2026-11-19 22:32/22:33) – a tap skips it; tests (webdriver) don't wait */
+var SW_MIN = navigator.webdriver ? 0 : 1100;   /* JP 22:33 'or a proper amount'; shortened 2026-11-26 (JP 20:55 – it felt slow when showing Team to someone): the ring and the name in about .7 s, then a short pause */
+window.__teamSwitchDone = function () { var el = document.getElementById('tSwitch'); if (!el) return;
+  if (!el._skip && !el.classList.contains('out')) { var left = SW_MIN - (Date.now() - (el._t0 || 0)); if (left > 0) { clearTimeout(el._wait); el._wait = setTimeout(window.__teamSwitchDone, left); return; } } if (el.classList.contains('out')) { if (Date.now() - (el._out || 0) > 300) el.remove(); return; } el.classList.add('out'); el._out = Date.now(); setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 270); };   /* never left behind: a second call removes it */
+(function () { var n = null; try { n = sessionStorage.getItem('team.switch'); sessionStorage.removeItem('team.switch'); if (!n && !navigator.webdriver && !/[?&#](join|j)=/.test(location.href)) n = localStorage.getItem('team.lastName') || 'Team'; } catch (e) {}
+  if (n) { var go = function () { window.__teamSwitch(n); setTimeout(window.__teamSwitchDone, 12000); }; if (document.body) go(); else document.addEventListener('DOMContentLoaded', go); } })();
+/* Team fits the screen by itself (JP 2026-11-25 14:52 "fully visible on every screen so I don't have to zoom", 14:53 "and a big tv"): unless a finger is
+   the pointer, the whole page is scaled as one (CSS zoom on <html>) from the window's width and height – a low laptop a step smaller, a monitor a little,
+   a big TV larger; it follows the window live. Phones, tablets and narrow windows keep today's size. No setting. */
+(function () { var de = document.documentElement, mq = window.matchMedia ? matchMedia('(pointer: coarse)') : null, raf = 0;
+  function fit() { raf = 0; var w = window.innerWidth, h = window.innerHeight, z = 1;
+    if (!(mq && mq.matches) && w >= 900) z = Math.max(.9, Math.min(1.5, Math.min(w / 1440, h / 900)));   /* .9 at the least (JP 2026-11-29 22:25: .78 made a MacBook's text about 10 px) – a 12 px label stays about 11 px, a MacBook is nearly 1:1 */
+    z = Math.round(z * 100) / 100; var v = z === 1 ? '' : String(z); if (!de.__pdf && de.style.zoom !== v) de.style.zoom = v;
+    de.style.setProperty('--tvh', z === 1 ? '' : (h / z / 100).toFixed(2) + 'px');   /* vh doesn't follow the zoom: 1 % of the real window height (review 15) */
+    de.classList.toggle('tz-wide', z < 1 && w < 1000 && w / z >= 1000); }   /* room for the PC layout once scaled (JP 2026-11-25 18:37) */
+  fit(); window.addEventListener('resize', function () { if (!raf) raf = requestAnimationFrame(fit); }); if (mq && mq.addEventListener) mq.addEventListener('change', fit);
+  window.__teamFit = fit; })();
+(function () { function theme() { var t = 'light'; try { t = localStorage.getItem('team.theme') || 'light'; } catch (e) {} var dk = t === 'dark' || (t === 'auto' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
+  document.documentElement.setAttribute('data-theme', dk ? 'dark' : 'light'); var m = document.querySelector('meta[name="theme-color"]'); if (m) m.setAttribute('content', dk ? '#0e0f11' : '#f5f5f7'); }
+  theme(); window.__teamTheme = theme;
+  /* each team's colours (JP 2026-11-23): an admin picks a palette; built from Oslo kommune's public colours (Punkt) – dark blue
+     #2a2859, warm blue #1f42aa, dark green #034b45, green #43f8b6, yellow #f9c66b, red #ff8274, purple #e0adff, beige #d0bfae, blue #6fe9ff.
+     Light accents carry text in dark blue (the design manual's rule); in dark mode the bright colour is the accent. */
+  var PAL = {
+    std: null,
+    mblue: { n: ['Dark blue', 'Mørkeblå'], sw: '#2a2859', l: ['#2a2859', '42, 40, 89', '#ffffff', 'rgba(111, 233, 255, .22)', '#f3fbfd'], d: ['#6fe9ff', '111, 233, 255', '#2a2859', 'rgba(111, 233, 255, .14)'] },
+    wblue: { n: ['Warm blue', 'Varm blå'], sw: '#1f42aa', l: ['#1f42aa', '31, 66, 170', '#ffffff', 'rgba(31, 66, 170, .09)', '#f4f7fd'], d: ['#9db4ff', '157, 180, 255', '#0d1a40', 'rgba(157, 180, 255, .15)'] },
+    dgreen: { n: ['Dark green', 'Mørkegrønn'], sw: '#034b45', l: ['#034b45', '3, 75, 69', '#ffffff', 'rgba(67, 248, 182, .2)', '#f2faf6'], d: ['#43f8b6', '67, 248, 182', '#034b45', 'rgba(67, 248, 182, .14)'] },
+    yellow: { n: ['Yellow', 'Gul'], sw: '#f9c66b', l: ['#2a2859', '42, 40, 89', '#ffffff', 'rgba(249, 198, 107, .38)', '#fdf8ee'], d: ['#f9c66b', '249, 198, 107', '#2a2859', 'rgba(249, 198, 107, .16)'] },
+    red: { n: ['Red', 'Rød'], sw: '#ff8274', l: ['#2a2859', '42, 40, 89', '#ffffff', 'rgba(255, 130, 116, .26)', '#fff6f5'], d: ['#ff8274', '255, 130, 116', '#2a2859', 'rgba(255, 130, 116, .16)'] },
+    purple: { n: ['Purple', 'Lilla'], sw: '#e0adff', l: ['#2a2859', '42, 40, 89', '#ffffff', 'rgba(224, 173, 255, .35)', '#faf6fd'], d: ['#e0adff', '224, 173, 255', '#2a2859', 'rgba(224, 173, 255, .16)'] },
+    beige: { n: ['Beige', 'Beige'], sw: '#d0bfae', l: ['#2a2859', '42, 40, 89', '#ffffff', 'rgba(208, 191, 174, .42)', '#f8f0dd'], d: ['#d0bfae', '208, 191, 174', '#2a2859', 'rgba(208, 191, 174, .16)'] }
+  };
+  window.__teamPals = PAL;
+  window.__teamPal = function (id) {
+    var p = PAL[id] || null, st = document.getElementById('tPal');
+    if (!p) { if (st) st.remove(); document.documentElement.removeAttribute('data-pal'); return; }
+    if (!st) { st = document.createElement('style'); st.id = 'tPal'; document.head.appendChild(st); }
+    st.textContent = ':root { --acc: ' + p.l[0] + '; --acc-rgb: ' + p.l[1] + '; --acc-ink: ' + p.l[2] + '; --acc-soft: ' + p.l[3] + '; --bg: ' + p.l[4] + '; }\n' +
+      ':root[data-theme="dark"] { --acc: ' + p.d[0] + '; --acc-rgb: ' + p.d[1] + '; --acc-ink: ' + p.d[2] + '; --acc-soft: ' + p.d[3] + '; }';
+    document.documentElement.setAttribute('data-pal', id);
+  };
+  try { var t0 = localStorage.getItem('team.cur') || 'team'; window.__teamPal(localStorage.getItem('team.pal.' + t0) || ''); } catch (e) {} if (window.matchMedia) try { matchMedia('(prefers-color-scheme: dark)').addEventListener('change', theme); } catch (e) {} })();
+
+/* errors into cmd's error list (2026-11-20, JP): Team's own script errors, masked here (no numbers, no emails, never
+   who it was), are sent to Team's server every few seconds and when the page closes; cmd's error list shows them as "Team". */
+(function () {
+  var Q = {}, T = 0, V = (((document.querySelector('script[src*="app.js"]') || {}).src || '').split('v=')[1] || '?').slice(0, 16);
+  function mask(x) { return String(x == null ? '' : x).replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, '@').replace(/\d/g, '#').replace(/\s+/g, ' ').trim().slice(0, 200); }
+  function add(k, m, a) {
+    m = mask(m); if (!m || /ResizeObserver loop/.test(m)) return;
+    var key = k + '|' + m + '|' + (a || ''), x = Q[key] || (Q[key] = { k: k, m: m, a: mask(a), p: (location.hash.split('=')[0] || '#').slice(0, 20), v: V, n: 0, t: 0 });
+    x.n++; x.t = Date.now(); clearTimeout(T); T = setTimeout(send, 8000);
+  }
+  function send(keep) {
+    var l = Object.keys(Q).map(function (k) { return Q[k]; }); if (!l.length || navigator.onLine === false) return Promise.resolve(0);
+    Q = {}; var ua = navigator.userAgent;
+    var body = { os: /iPhone|iPad/.test(ua) ? 'iOS' : /Android/.test(ua) ? 'Android' : /Mac/.test(ua) ? 'macOS' : /Windows/.test(ua) ? 'Windows' : 'other', br: /CriOS|Chrome\//.test(ua) ? 'Chrome' : /Firefox/.test(ua) ? 'Firefox' : /Safari/.test(ua) ? 'Safari' : 'other', w: Math.round(innerWidth / 10) * 10, errs: l };
+    try { return fetch('/api/errlog', { method: 'POST', headers: { 'x-team': '1', 'x-tid': (function () { try { return localStorage.getItem('team.cur') || 'team'; } catch (e) { return 'team'; } })(), 'content-type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify(body), keepalive: !!keep }).then(function (r) { return r.ok ? l.length : 0; }, function () { return 0; }); } catch (e) { return Promise.resolve(0); }
+  }
+  window.addEventListener('error', function (e) { if (e && e.message) add('js', e.message, String(e.filename || '').split('/').pop().split('?')[0] + ':' + (e.lineno || 0)); });
+  window.addEventListener('unhandledrejection', function (e) { var r = e && e.reason; add('promise', (r && r.message) || String(r), ''); });
+  window.addEventListener('pagehide', function () { if (Object.keys(Q).length) send(true); });
+  window.TeamErr = { add: add, send: send };
+})();
+(function () {
+  'use strict';
+  var nb = (function () { try { var v = localStorage.getItem('team.lang'); if (v) return v === 'nb'; } catch (e) {} return true; })();   /* Norwegian unless someone picks English themselves (JP 2026-11-24 21:56) */
+  function L(en, no) { return nb ? no : en; }
+  /* the app's own popups instead of the browser's grey boxes (window.Ask from /dc/filedrop.js – 2026-11-19) */
+  /* the button says what happens – "Delete", not "OK" – like Documentation's own questions (review 17) */
+  var SURE_V = [[/^(Delete|Slette)\b/, 'Delete', 'Slett'], [/^(Remove|Fjerne)\b/, 'Remove', 'Fjern'], [/^(Switch off|Slå av)\b/, 'Switch off', 'Slå av'], [/^(Empty|Tømme)\b/, 'Empty', 'Tøm'], [/^(Decline|Avslå)\b/, 'Decline', 'Avslå']];
+  function sure(msg) { var v = SURE_V.filter(function (x) { return x[0].test(msg); })[0]; return window.Ask ? window.Ask.confirm(msg, { danger: true, ok: v ? L(v[1], v[2]) : undefined }) : Promise.resolve(window.confirm(msg)); }   /* native-ok: only if Ask is missing */
+  function showText(msg, val) { if (window.Ask) window.Ask.prompt(msg, val, { ok: L('Close', 'Lukk') }); else window.prompt(msg, val); }   /* native-ok */
+  document.documentElement.lang = nb ? 'nb' : 'en';
+  var $app = document.getElementById('app');
+  var ROLES = ['read', 'edit', 'approve', 'admin'];
+  function roleName(r) { return { read: L('Can read', 'Kan lese'), edit: L('Can edit', 'Kan redigere'), approve: L('Can approve', 'Kan godkjenne'), admin: L('Admin', 'Admin') }[r] || r; }
+  var S = { me: null, keys: {}, priv: null, recs: {}, raw: {}, seq: 0, locks: {}, members: [], requests: [], invites: [], log: [], edit: null, sheet: null, timer: 0, hb: 0 };
+  window.__team = S;   /* for the tests */
+  /* which team: ?t= in the link (invites carry it), else the last one used here, else the first team ('team') */
+  var TID = /^(team|[a-z0-9]{12})$/;
+  S.tid = (function () { var q = new URLSearchParams(location.search).get('t'), v = null; try { v = localStorage.getItem('team.cur'); } catch (e) {} return TID.test(q || '') ? q : TID.test(v || '') ? v : 'team'; })();
+  S.newTeam = new URLSearchParams(location.search).get('new') === '1';
+  S.teams = [];
+  function useTeam(id) { S.tid = id; try { localStorage.setItem('team.cur', id); } catch (e) {} }
+  function goTeam(id) {
+    var t = (S.teams || []).filter(function (x) { return x.id === id; })[0], nm = (t && t.name) || 'Team';
+    try { sessionStorage.setItem('team.switch', nm); } catch (e) {}
+    useTeam(id); closeSheet(); window.__teamSwitch(nm);
+    setTimeout(function () { location.href = '/?t=' + id; }, window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 650);
+  }
+
+  /* ---------- icons (inline, so nothing is fetched from elsewhere) ---------- */
+  var IC = {
+    home: '<path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/>',
+    cal: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+    check: '<rect x="3" y="3" width="18" height="18" rx="4"/><path d="M8 12l3 3 5-6"/>',
+    team: '<circle cx="9" cy="8" r="3"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.2c2.8.4 5 2.8 5 5.8"/>',
+    gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+    docs: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13l2 2 4-4"/>',
+    back: '<path d="M15 18l-6-6 6-6"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>',
+    swap: '<path d="M7 4L3 8l4 4"/><path d="M3 8h14"/><path d="M17 20l4-4-4-4"/><path d="M21 16H7"/>',
+    eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+    dl: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
+    x: '<path d="M6 6l12 12M18 6L6 18"/>'
+  };
+  function ic(n) { return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + IC[n] + '</svg>'; }
+
+  /* ---------- small helpers ---------- */
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function today() { var d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+  function fmtDate(s, long) { if (!s) return ''; var d = new Date(s + 'T12:00:00'); if (isNaN(d)) return ''; return d.toLocaleDateString(nb ? 'nb-NO' : 'en-GB', long ? { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' } : { weekday: 'short', day: 'numeric', month: 'short' }); }
+  function fmtTime(t) { if (!t) return ''; var d = new Date(t); return d.toLocaleString(nb ? 'nb-NO' : 'en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); }
+  function ago(t) { if (!t) return L('Not yet', 'Ikke ennå'); var m = Math.round((Date.now() - t) / 60000); if (m < 10) return L('Now', 'Nå'); if (m < 60 * 20) return L('Today', 'I dag'); var dd = Math.round(m / 1440); return dd <= 1 ? L('Yesterday', 'I går') : L(dd + ' days ago', 'for ' + dd + ' dager siden'); }
+  function rid() { return [].map.call(crypto.getRandomValues(new Uint8Array(10)), function (b) { return ('0' + b.toString(36)).slice(-2); }).join('').slice(0, 16); }
+  function lines(s) { return String(s || '').split('\n').map(function (x) { return x.trim(); }).filter(Boolean); }
+  function nMembers(n) { return n === 1 ? L('1 member', '1 medlem') : L(n + ' members', n + ' medlemmer'); }
+  /* the id of your own code list: the same on every device, from your e-mail (FNV-1a, two halves) */
+  function lrnId() { return 'ln' + mineId().slice(2); }
+  function hereId() { return 'hr' + mineId().slice(2); }   /* where you left off in Documentation (JP 2026-11-29 15:46) – only yours, follows you between devices */
+  function mineId() { var e = String((S.me && S.me.email) || '').toLowerCase(), a = 0x811c9dc5, b = 0x01000193 ^ 0x5bd1e995; for (var i = 0; i < e.length; i++) { a = Math.imul(a ^ e.charCodeAt(i), 0x01000193) >>> 0; b = Math.imul(b ^ e.charCodeAt(i), 0x5bd1e995) >>> 0; } return 'mn' + ('0000000' + a.toString(16)).slice(-8) + ('0000000' + b.toString(16)).slice(-8); }
+  function rank() { return S.me && S.me.member ? ROLES.indexOf(S.me.member.role) : -1; }
+  function nameOf(em) { if (!em) return '—'; if (S.me && em === S.me.email) return L('You', 'Deg'); for (var i = 0; i < S.members.length; i++) if (S.members[i].email === em) return S.members[i].name; return em.split('@')[0]; }
+  var toastT = 0;
+  function toast(t) { var el = document.getElementById('toast'); el.textContent = t; el.classList.remove('undo'); el.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(function () { el.classList.remove('on'); }, 3200); }
+  /* a delete is asked first and can be undone right after (JP 2026-11-24 21:56): the message gets an Angre button for 8 s */
+  function undoToast(t, fn) { var el = document.getElementById('toast'); el.innerHTML = ''; el.appendChild(document.createTextNode(t + ' '));
+    var b = document.createElement('button'); b.type = 'button'; b.className = 't-undo'; b.textContent = L('Undo', 'Angre'); el.appendChild(b); el.classList.add('on', 'undo'); clearTimeout(toastT);
+    b.onclick = function () { el.classList.remove('on', 'undo'); clearTimeout(toastT); Promise.resolve(fn()).then(function () { toast(L('Undone', 'Angret')); }); };
+    toastT = setTimeout(function () { el.classList.remove('on', 'undo'); }, 8000); }
+  function typing() { var a = document.activeElement; return !!(a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)); }
+
+  /* ---------- the server ---------- */
+  function api(path, opt) {
+    opt = opt || {};
+    var init = { method: opt.method || 'GET', headers: { 'x-team': '1', 'x-tid': opt.tid || S.tid }, credentials: 'same-origin', cache: 'no-store' };
+    if (path === 'me' && joinCode()) init.headers['x-join'] = joinCode();   /* the invite shows which team you're joining */
+    if (opt.body !== undefined) { init.headers['content-type'] = 'application/json'; init.body = JSON.stringify(opt.body); }
+    return fetch('/api/' + path, init).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok) { if (r.status === 401 && S.me) authGone(); var er = new Error(j.error || ('HTTP ' + r.status)); er.status = r.status; er.data = j; throw er; }
+        return j;
+      });
+    }, function () { var er = new Error('offline'); er.offline = true; authProbe(); throw er; });
+  }
+  /* a request that "fails" with signal is usually Cloudflare's sign-in having run out: it sends every call to the e-mail page,
+     and Team looked open (its saved copy) while nothing reached the server (JP 2026-11-25 22:37). Ask once in a while; if so, say it */
+  var authAt = 0;
+  function authProbe() {
+    if (!navigator.onLine || Date.now() - authAt < 30000) return; authAt = Date.now();
+    fetch('/api/me', { headers: { 'x-team': '1' }, credentials: 'same-origin', cache: 'no-store', redirect: 'manual' }).then(function (r) { if (r.type === 'opaqueredirect' || r.status === 401) authGone(); }, function () {});
+  }
+  function authGone() {
+    if (document.getElementById('tAuthBar')) return;
+    var b = document.createElement('div'); b.id = 'tAuthBar'; b.className = 't-authbar'; b.setAttribute('role', 'alert');
+    b.innerHTML = '<span>' + L('Your sign-in has run out – nothing reaches the server until you sign in again.', 'Innloggingen har gått ut – ingenting når serveren før du logger inn igjen.') + '</span><button class="t-btn sm" type="button" data-act="signin">' + L('Sign in again', 'Logg inn igjen') + '</button>';
+    document.body.appendChild(b);
+  }
+  function failMsg(e) {
+    if (e && e.offline) return navigator.onLine ? L('Could not reach Team. Reload the page to sign in again.', 'Fikk ikke kontakt med Team. Last inn siden på nytt for å logge inn igjen.') : L('No connection – nothing was saved.', 'Ingen forbindelse – ingenting ble lagret.');
+    if (e && e.status === 409) return L('Someone changed this meanwhile. It has been updated – try again.', 'Noen endret dette i mellomtiden. Det er oppdatert – prøv igjen.');
+    if (e && e.status === 423) return L(nameOf(e.data && e.data.by) + ' is writing here right now.', nameOf(e.data && e.data.by) + ' skriver her akkurat nå.');
+    if (e && e.status === 403) return L('Your role does not allow this.', 'Rollen din tillater ikke dette.');
+    return L('Something went wrong. Try again.', 'Noe gikk galt. Prøv igjen.');
+  }
+
+  /* ---------- crypto ---------- */
+  var C = crypto.subtle, TE = new TextEncoder(), TD = new TextDecoder();
+  var EC = { name: 'ECDH', namedCurve: 'P-256' }, AES = { name: 'AES-GCM', length: 256 };
+  function rnd(n) { return crypto.getRandomValues(new Uint8Array(n)); }
+  function b64(buf) { var u = new Uint8Array(buf), s = ''; for (var i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+  function ub64(s) { s = String(s).replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; var b = atob(s), u = new Uint8Array(b.length); for (var i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
+  function passKey(pass, salt) { return C.importKey('raw', TE.encode(pass), 'PBKDF2', false, ['deriveKey']).then(function (base) { return C.deriveKey({ name: 'PBKDF2', salt: salt, iterations: 310000, hash: 'SHA-256' }, base, AES, false, ['encrypt', 'decrypt']); }); }
+  async function sealPriv(privKey, pass) { var salt = rnd(16), iv = rnd(12), k = await passKey(pass, salt); var raw = await C.exportKey('pkcs8', privKey); var ct = await C.encrypt({ name: 'AES-GCM', iv: iv }, k, raw); return { salt: b64(salt), iv: b64(iv), ct: b64(ct) }; }
+  async function openPriv(blob, pass, extractable) { var k = await passKey(pass, ub64(blob.salt)); var raw = await C.decrypt({ name: 'AES-GCM', iv: ub64(blob.iv) }, k, ub64(blob.ct)); return C.importKey('pkcs8', raw, EC, !!extractable, ['deriveBits']); }
+  async function keepPriv(extractableKey) { var raw = await C.exportKey('pkcs8', extractableKey); return C.importKey('pkcs8', raw, EC, false, ['deriveBits']); }
+  async function pubOf(kp) { var j = await C.exportKey('jwk', kp.publicKey); return { kty: j.kty, crv: j.crv, x: j.x, y: j.y }; }
+  async function hk(bits, info) { var k = await C.importKey('raw', bits, 'HKDF', false, ['deriveKey']); return C.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(32), info: TE.encode(info) }, k, AES, false, ['encrypt', 'decrypt']); }
+  async function wrapFor(pubJwk, teamKey, e) {
+    var pub = await C.importKey('jwk', pubJwk, EC, false, []);
+    var eph = await C.generateKey(EC, true, ['deriveBits']);
+    var bits = await C.deriveBits({ name: 'ECDH', public: pub }, eph.privateKey, 256);
+    var k = await hk(bits, 'team-key-' + e), iv = rnd(12);
+    var ct = await C.encrypt({ name: 'AES-GCM', iv: iv }, k, await C.exportKey('raw', teamKey));
+    var epk = await C.exportKey('jwk', eph.publicKey);
+    return { epk: { kty: epk.kty, crv: epk.crv, x: epk.x, y: epk.y }, iv: b64(iv), ct: b64(ct) };
+  }
+  async function unwrapTeam(w, priv, e) {
+    var epk = await C.importKey('jwk', w.epk, EC, false, []);
+    var bits = await C.deriveBits({ name: 'ECDH', public: epk }, priv, 256);
+    var raw = await C.decrypt({ name: 'AES-GCM', iv: ub64(w.iv) }, await hk(bits, 'team-key-' + e), ub64(w.ct));
+    return C.importKey('raw', raw, { name: 'AES-GCM' }, true, ['encrypt', 'decrypt']);
+  }
+  async function seal(obj, aad, e) { var iv = rnd(12); var ct = await C.encrypt({ name: 'AES-GCM', iv: iv, additionalData: TE.encode(aad) }, S.keys[e], TE.encode(JSON.stringify(obj))); return { iv: b64(iv), ct: b64(ct) }; }
+  async function unseal(blob, aad, e) { var k = S.keys[e]; if (!k) return null; try { var pt = await C.decrypt({ name: 'AES-GCM', iv: ub64(blob.iv), additionalData: TE.encode(aad) }, k, ub64(blob.ct)); return JSON.parse(TD.decode(pt)); } catch (x) { return null; } }
+  /* a short code both people can compare, so nobody can slip in a different key */
+  async function checkCode(pub) { var h = new Uint8Array(await C.digest('SHA-256', TE.encode(pub.x + '.' + pub.y))); var s = [].map.call(h.slice(0, 4), function (b) { return ('0' + b.toString(16)).slice(-2); }).join('').toUpperCase(); return s.slice(0, 4) + '-' + s.slice(4); }
+
+  /* ---------- this device's keys (IndexedDB) ---------- */
+  var dbp = null;
+  function db() { return dbp || (dbp = new Promise(function (res, rej) { var q = indexedDB.open('team-keys', 1); q.onupgradeneeded = function () { q.result.createObjectStore('k'); }; q.onsuccess = function () { res(q.result); }; q.onerror = function () { rej(q.error); }; })); }
+  function kop(mode, fn) { return db().then(function (d) { return new Promise(function (res, rej) { var t = d.transaction('k', mode), st = t.objectStore('k'), r = fn(st); t.oncomplete = function () { res(r && r.result); }; t.onerror = function () { rej(t.error); }; }); }); }
+  /* each team's keys have their own names here: the first team keeps the old ones, others are 't/<id>/…' */
+  function kn(k) { return S.tid === 'team' ? k : 't/' + S.tid + '/' + k; }
+  function mine(k) { return S.tid === 'team' ? !/^t\//.test(k) : k.indexOf('t/' + S.tid + '/') === 0; }
+  function kget(k) { return kop('readonly', function (st) { return st.get(kn(k)); }); }
+  function kset(k, v) { return kop('readwrite', function (st) { st.put(v, kn(k)); }); }
+  /* signing out: everything Team kept on this device goes – the saved copy and every team's keys (JP 2026-11-26 08:32: a wrong e-mail
+     signed out and Team opened as him from the saved copy) */
+  function kwipe() { return kop('readwrite', function (st) { st.clear(); }); }
+  function kclear() { return kop('readwrite', function (st) { var r = st.getAllKeys(); r.onsuccess = function () { r.result.forEach(function (k) { if (mine(String(k))) st.delete(k); }); }; }); }
+
+  async function loadKeys() {
+    var em = await kget('email').catch(function () { return null; });
+    if (em !== S.me.email) { await kclear().catch(function () {}); return false; }
+    var priv = await kget('priv'); if (!priv) return false;
+    S.priv = priv;
+    var ks = S.me.member.keys || {};
+    for (var e in ks) {
+      var k = S.keys[e] || await kget('tk:' + e);
+      if (!k) { try { k = await unwrapTeam(ks[e], priv, e); await kset('tk:' + e, k); } catch (x) { continue; } }
+      S.keys[e] = k;
+    }
+    return !!S.keys[S.me.team.epoch];
+  }
+
+  /* ---------- start ---------- */
+  async function boot() {
+    var q = new URLSearchParams(location.search);
+    if (/^[a-f0-9]{32}$/.test(q.get('join') || '')) { try { sessionStorage.setItem('team.join', q.get('join')); } catch (e) {} }
+    if (q.get('t') || q.get('join') || q.get('new')) history.replaceState(null, '', '/' + location.hash);
+    var cache = null;
+    try { S.teams = (await api('teams')).teams || []; } catch (e) { S.teams = []; if (e.offline) { cache = await kget('cache').catch(function () { return null; }); if (cache) { S.teams = cache.teams || []; S.offline = true; } } }
+    /* the team kept here may be gone or not yours: go to one you are in (an invite link always wins) */
+    if (!joinCode() && !S.newTeam && S.teams.length && !S.teams.some(function (t) { return t.id === S.tid; })) useTeam(S.teams[0].id);
+    useTeam(S.tid);
+    if (S.offline && !cache) cache = await kget('cache').catch(function () { return null; });
+    if (S.offline && cache && cache.me) { S.me = cache.me; S.cache = cache; return route(); }
+    try { S.me = await api('me'); } catch (e) { if (e.offline) { cache = await kget('cache').catch(function () { return null; }); if (cache && cache.me) { S.me = cache.me; S.cache = cache; S.offline = true; return route(); } } return screen('<h1>' + esc(L('Team', 'Team')) + '</h1><p>' + esc(failMsg(e)) + '</p><button class="t-btn" type="button" data-act="reload">' + L('Try again', 'Prøv igjen') + '</button>'); }
+    route();
+  }
+  function joinCode() { try { return sessionStorage.getItem('team.join'); } catch (e) { return null; } }
+  async function route() {
+    var me = S.me;
+    if (stillSignedIn(me)) return;
+    if (S.newTeam && me.isOwner) return screenSetup(true);
+    if (!me.team) return me.isOwner ? screenSetup() : screen('<h1>' + L('No team yet', 'Ingen team ennå') + '</h1><p>' + L('The team has not been set up yet.', 'Teamet er ikke satt opp ennå.') + '</p>');
+    if (me.member) {
+      var over = idleOver(); if (over) { S.lockedAfter = over; try { await kclear(); } catch (x) {} }   /* unused for longer than the team allows: the passcode again */
+      if (!(await loadKeys())) return screenUnlock();
+      try { sessionStorage.removeItem('team.join'); } catch (e) {}
+      return startApp();
+    }
+    if (me.pending) return screenWaiting();
+    if (joinCode()) return screenJoin();
+    screen('<h1>' + esc(me.team.name || 'Team') + '</h1><p>' + L('You are signed in as ', 'Du er logget inn som ') + '<b>' + esc(me.email) + '</b>.</p><p>' + L('You are not in this team. Ask an admin for an invite link.', 'Du er ikke med i dette teamet. Be en admin om en invitasjonslenke.') + '</p><button class="t-btn ghost t-alt" type="button" data-act="signout">' + L('Sign in with another e-mail', 'Logg inn med en annen e-post') + '</button>');
+  }
+  /* out of this address and the account's login both, so the e-mail page comes back and another e-mail can be tried (JP 2026-11-25 22:01) */
+  async function signOut() {
+    /* JP 2026-11-26 07:24: going straight to the account's logout page showed Cloudflare's "Failed to log out" – the app's logout had
+       already ended the session. So: leave this address, then open Team again. Cloudflare asks for the e-mail if the session is gone;
+       if it still knows the same e-mail, the account's logout is opened once (then there is a session for it to end). */
+    var u = ''; try { u = (await api('signout')).u || ''; } catch (x) {}
+    try { await kwipe(); } catch (x) {}
+    try { Object.keys(localStorage).forEach(function (k) { if (/^team\.(act|idle|lastName|tid)/.test(k)) localStorage.removeItem(k); }); } catch (x) {}
+    try { await fetch('/cdn-cgi/access/logout', { credentials: 'same-origin', redirect: 'manual', cache: 'no-store' }); } catch (x) {}
+    try { localStorage.setItem('team.signedout', JSON.stringify({ t: Date.now(), e: (S.me && S.me.email) || '', u: /^https:\/\/[\w.-]+\.cloudflareaccess\.com\/cdn-cgi\/access\/logout$/.test(u) ? u : '' })); sessionStorage.removeItem('team.outtried'); } catch (x) {}
+    location.replace('/');
+  }
+  /* right after signing out: still the same e-mail = Cloudflare kept the session – end it on the account's page (once) */
+  function stillSignedIn(me) {
+    var o = null; try { o = JSON.parse(localStorage.getItem('team.signedout') || 'null'); } catch (x) {}
+    if (!o || typeof o !== 'object') return false;
+    var fresh = Date.now() - (o.t || 0) < 180e3, same = me && me.email && o.e && me.email === o.e, tried = false;
+    try { tried = sessionStorage.getItem('team.outtried') === '1'; } catch (x) {}
+    if (!fresh || !same || tried) { try { localStorage.removeItem('team.signedout'); } catch (x) {} return false; }
+    try { sessionStorage.setItem('team.outtried', '1'); } catch (x) {}
+    /* JP 2026-11-26 08:21: Cloudflare's "You successfully logged out" was a dead end – ask it to come back to Team (the e-mail page then) */
+    location.replace(o.u ? o.u + '?returnTo=' + encodeURIComponent(location.origin + '/') : '/cdn-cgi/access/logout');
+    return true;
+  }
+  function screen(html) { stopPoll(); $app.innerHTML = '<div class="t-screen">' + html + '</div>'; if (window.__teamSwitchDone) setTimeout(window.__teamSwitchDone, 250); }
+  function passFields() {
+    return '<label class="t-lbl">' + L('Choose a passcode (at least 8 characters)', 'Velg en kode (minst 8 tegn)') + '<input name="pass" type="password" autocomplete="new-password" minlength="8" required></label>' +
+      '<label class="t-lbl">' + L('Passcode again', 'Koden en gang til') + '<input name="pass2" type="password" autocomplete="new-password" minlength="8" required></label>' +
+      '<p class="t-small">' + L('It unlocks Team on a new phone or computer. Nobody else can see it or get it back – keep it in your password manager.', 'Den låser opp Team på en ny telefon eller datamaskin. Ingen andre kan se den eller hente den tilbake – ta vare på den i passordbehandleren din.') + '</p>';
+  }
+  function checkPass(f) {
+    if (f.pass.value.length < 8) return L('The passcode needs at least 8 characters.', 'Koden må ha minst 8 tegn.');
+    if (f.pass.value !== f.pass2.value) return L('The two passcodes are not the same.', 'De to kodene er ikke like.');
+    return '';
+  }
+  function screenSetup(isNew) {
+    var others = S.teams.filter(function (t) { return t.ready && t.role; });
+    screen((others.length ? '<div class="t-top"><button class="t-back" type="button" data-act="teams">' + ic('back') + L('Your teams', 'Teamene dine') + '</button></div>' : '') +
+      '<h1>' + (isNew ? L('New team', 'Nytt team') : L('Set up your team', 'Sett opp teamet ditt')) + '</h1><p>' + (isNew ? L('A team of its own: its own members, invites, key and records. Nobody in your other teams sees it.', 'Et eget team: egne medlemmer, invitasjoner, nøkkel og innhold. Ingen i de andre teamene dine ser det.') : L('Only you can do this, once. Then you invite the others.', 'Bare du kan gjøre dette, én gang. Så inviterer du de andre.')) + '</p>' +
+      '<form class="t-form" data-form="setup"><label class="t-lbl">' + L('Team name', 'Navn på teamet') + '<input name="team" required maxlength="60" value="' + (isNew ? '' : 'Team') + '" placeholder="' + L('e.g. Made-up school project', 'f.eks. Oppdiktet skoleprosjekt') + '"></label>' +
+      '<label class="t-lbl">' + L('Your name as the team sees it', 'Navnet ditt slik teamet ser det') + '<input name="name" required maxlength="60" autocomplete="name"></label>' + passFields() +
+      '<p class="t-err" id="err"></p><button class="t-btn wide" type="submit">' + L('Create the team', 'Lag teamet') + '</button></form>');
+  }
+  function screenJoin() {
+    screen('<h1>' + L('Join ', 'Bli med i ') + esc(S.me.team.name) + '</h1><p>' + L('Signed in as ', 'Logget inn som ') + '<b>' + esc(S.me.email) + '</b></p>' +
+      '<form class="t-form" data-form="join"><label class="t-lbl">' + L('Your name as the team sees it', 'Navnet ditt slik teamet ser det') + '<input name="name" required maxlength="60" autocomplete="name"></label>' + passFields() +
+      '<p class="t-err" id="err"></p><button class="t-btn wide" type="submit">' + L('Ask to join', 'Be om å bli med') + '</button></form>');
+  }
+  async function screenWaiting() {
+    var code = await checkCode(S.me.pending.pub);
+    screen('<h1>' + L('Waiting for approval', 'Venter på godkjenning') + '</h1><p>' + L('An admin has been told. This page opens by itself when you are approved.', 'En admin har fått beskjed. Siden åpner seg selv når du er godkjent.') + '</p>' +
+      '<p class="t-small">' + L('Your check code – the admin sees the same one:', 'Kontrollkoden din – admin ser den samme:') + '</p><p class="t-code" id="checkCode">' + code + '</p>' +
+      '<button class="t-btn ghost sm" type="button" data-act="withdraw">' + L('Withdraw my request', 'Trekk tilbake forespørselen') + '</button>');
+    S.timer = setInterval(async function () {
+      try { var me = await api('me'); if (me.member) { stopPoll(); S.me = me; route(); } else if (!me.pending) { stopPoll(); S.me = me; route(); } } catch (e) {}
+    }, 5000);
+  }
+  function teamsBack() { return S.teams.length > 1 ? '<div class="t-top"><button class="t-back" type="button" data-act="teams">' + ic('back') + L('Your teams', 'Teamene dine') + '</button></div>' : ''; }
+  function screenUnlock() {
+    var la = S.lockedAfter ? (LOCKS.filter(function (o) { return o[0] === S.lockedAfter; })[0] || null) : null;
+    screen(teamsBack() + '<p class="t-small">' + esc(S.me.team.name) + '</p><h1>' + L('Unlock Team on this device', 'Lås opp Team på denne enheten') + '</h1>' + (la ? '<p class="t-locknote">' + L('Locked after ' + la[1] + ' without use – the team asks for the passcode again.', 'Låst etter ' + la[2] + ' uten bruk – teamet ber om koden igjen.') + '</p>' : '') + '<p>' + L('Type your Team passcode once. After that this device remembers it.', 'Skriv inn Team-koden din én gang. Etter det husker denne enheten den.') + '</p>' +
+      '<form class="t-form" data-form="unlock"><label class="t-lbl">' + L('Passcode', 'Kode') + '<input name="pass" type="password" autocomplete="current-password" required></label>' +
+      '<p class="t-err" id="err"></p><button class="t-btn wide" type="submit">' + L('Unlock', 'Lås opp') + '</button>' +
+      '<p class="t-small">' + L('Forgot it? An admin can remove you and send a new invite.', 'Glemt den? En admin kan fjerne deg og sende en ny invitasjon.') + '</p></form>');
+  }
+
+  async function onSetup(f) {
+    var err = checkPass(f); if (err) return setErr(err);
+    busy(f, true);
+    try {
+      var kp = await C.generateKey(EC, true, ['deriveBits']), tk = await C.generateKey(AES, true, ['encrypt', 'decrypt']);
+      var pub = await pubOf(kp);
+      if (S.newTeam) { useTeam((await api('teams', { method: 'POST', body: {} })).id); S.newTeam = false; }
+      await api('setup', { method: 'POST', body: { name: f.team.value.trim(), me: { name: f.name.value.trim(), pub: pub, priv: await sealPriv(kp.privateKey, f.pass.value), wrap: await wrapFor(pub, tk, 1) } } });
+      await kset('email', S.me.email); await kset('priv', await keepPriv(kp.privateKey)); await kset('tk:1', tk);
+      try { S.teams = (await api('teams')).teams || S.teams; } catch (x) {}
+      S.me = await api('me'); route();
+    } catch (e) { busy(f, false); setErr(failMsg(e)); }
+  }
+  async function onJoin(f) {
+    var err = checkPass(f); if (err) return setErr(err);
+    busy(f, true);
+    try {
+      var kp = await C.generateKey(EC, true, ['deriveBits']);
+      await api('join', { method: 'POST', body: { code: joinCode(), name: f.name.value.trim(), pub: await pubOf(kp), priv: await sealPriv(kp.privateKey, f.pass.value) } });
+      await kclear(); await kset('email', S.me.email); await kset('priv', await keepPriv(kp.privateKey));
+      try { sessionStorage.removeItem('team.join'); } catch (x) {}
+      S.me = await api('me'); route();
+    } catch (e) {
+      busy(f, false);
+      if (e.status === 410) { try { sessionStorage.removeItem('team.join'); } catch (x) {} return setErr(L('This invite has run out or was already used. Ask for a new one.', 'Denne invitasjonen er utløpt eller allerede brukt. Be om en ny.')); }
+      setErr(failMsg(e));
+    }
+  }
+  async function onUnlock(f) {
+    busy(f, true);
+    try {
+      var priv = await openPriv(S.me.member.priv, f.pass.value, false);
+      await kclear(); await kset('email', S.me.email); await kset('priv', priv);
+      try { localStorage.setItem('team.act.' + S.tid, String(Date.now())); } catch (x) {} S.lockedAfter = 0;
+      if (await loadKeys()) return startApp();
+      busy(f, false); setErr(L('Your key for the team is missing. Ask an admin.', 'Nøkkelen din til teamet mangler. Spør en admin.'));
+    } catch (e) { busy(f, false); setErr(e && e.status ? failMsg(e) : L('Wrong passcode.', 'Feil kode.')); }
+  }
+  function setErr(t) { var el = document.getElementById('err') || document.querySelector('.t-sheet .t-err'); if (el) el.textContent = t; }
+  function busy(f, on) { [].forEach.call(f.querySelectorAll('button, input, select, textarea'), function (x) { x.disabled = on; }); }
+
+  /* ---------- the app ---------- */
+  async function startApp() {
+    document.documentElement.classList.add('unlocked'); S.unlocked = true; actAt = 0; usedNow(); waitChip(); flush().catch(function () {}); loadRq();
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(function () {});
+    /* start from the saved copy and ask only for what changed (audit 2026-11-29: every start downloaded the whole team) – everything again
+       only when the key, your access or the copy's format changed, or the copy is older than 25 days (deleted marks are kept 30) */
+    try { await Promise.all([loadAccess(), loadMembers()]); var c0 = S.cache || await kget('cache').catch(function () { return null; });
+      if (c0 && c0.f === 2 && c0.seq && c0.raw && c0.me && c0.me.email === S.me.email && c0.me.team && c0.me.team.epoch === S.me.team.epoch && c0.acc === accStamp() && Date.now() - (c0.full || 0) < 25 * 864e5) {
+        S.fullAt = c0.full; await fromRaw(c0.raw, c0.seq); await pull(false); } else await pull(true);
+      S.offline = false; if (rank() >= 3 && !S.tagged) { S.tagged = 1; setTimeout(function () { tagOld().catch(function () {}); }, 3000); } }
+    catch (e) {
+      var c = S.cache || await kget('cache').catch(function () { return null; });
+      if (!c || !e.offline) throw e;
+      S.offline = true; S.members = c.members || []; await fromRaw(c.raw || [], c.seq || 0);
+      toast(L('No signal – showing what was here last. Changes wait and are sent later.', 'Ingen dekning – viser det som var her sist. Endringer venter og sendes senere.'));
+    }
+    draw();
+    stopPoll();
+    S.timer = setInterval(function () { if (document.visibilityState === 'visible') refresh(); }, 15000);
+  }
+  function stopPoll() { clearInterval(S.timer); S.timer = 0; }
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible' && S.timer) refresh(); });
+  async function refresh() {
+    try {
+      flush().catch(function () {});
+      var before = S.seq, ep = S.me.team.epoch;
+      await pull(false); if (S.offline) { S.offline = false; S.me = await api('me').catch(function () { return S.me; }); }
+      if (S.tab() === 'team' || rank() >= 3) await loadMembers();
+      var st0 = accStamp(); await loadAccess();
+      if (S.me.team.epoch !== ep) { S.me = await api('me'); await loadKeys(); await pull(true); }
+      else if (accStamp() !== st0) await pull(true);   /* your access changed: what you may see is fetched again */
+      if (S.docsDirty) autoDone().catch(function () {});
+      if (S.tab() === 'docs' && !S.edit) { if (S.docsDirty) { S.docsDirty = false; window.dispatchEvent(new Event('tools:change')); } }
+      else if (!typing() && !S.sheet && !S.edit) { if (S.seq !== before || S.stale || Date.now() - (S.pollDraw || 0) > 60000) { S.stale = false; S.pollDraw = Date.now(); draw(); } }   /* only when something changed – or once a minute for times like "5 min ago" (audit 2026-11-29) */ else if (S.seq !== before) S.stale = true;
+    } catch (e) { if (e.status === 403) { S.me = await api('me').catch(function () { return S.me; }); if (!S.me.member) { stopPoll(); route(); } } }
+  }
+  async function fromRaw(raw, seq) { await pull(true, { recs: raw, seq: seq, epoch: S.me.team.epoch, locks: {} }, true); }
+  async function pull(all, given, quiet) {
+    var j = given || await api('recs?since=' + (all ? 0 : S.seq)), keep = S.recs;
+    if (all) { S.recs = {}; S.raw = {}; if (!given) S.fullAt = Date.now(); }
+    /* a record this device is still sending keeps what was changed here – an answer to an earlier poll never puts the older copy back
+       (2026-11-29: files added while a save was on its way vanished, and the next save sent the list without them) */
+    var mine = function (id) { return S.pend && S.pend[id] > 0 && keep[id] && keep[id].d; };
+    for (var i = 0; i < j.recs.length; i++) {
+      var r = j.recs[i]; S.raw[r.id] = r.del ? { id: r.id, k: r.k, v: r.v, t: r.t, by: r.by, del: 1, seq: r.seq, g: r.g } : r;   /* a deleted one keeps only its mark, also on the device */
+      if (DK[r.k]) { S.docsDirty = true; S.docGen++; }
+      if (mine(r.id)) { S.recs[r.id] = keep[r.id]; continue; }
+      if (r.del) { S.recs[r.id] = { id: r.id, k: r.k, v: r.v, t: r.t, by: r.by, del: 1 }; continue; }
+      var d = await unseal(r, r.id + '|' + r.k + '|' + r.e, r.e);
+      S.recs[r.id] = { id: r.id, k: r.k, v: r.v, t: r.t, by: r.by, e: r.e, d: d, locked: !d, seq: r.seq };
+      if (!all && r.by !== S.me.email && r.k === 'action' && d && d.owner === S.me.email && !d.done) notifyMe(L('New action for you', 'Ny oppgave til deg'), d.text);
+    }
+    S.seq = j.seq; S.locks = j.locks || {};
+    if (j.epoch !== S.me.team.epoch) S.me.team.epoch = j.epoch;
+    if (!given) saveCache();
+    if (all && !given && rank() >= 3 && !S.tagged) { S.tagged = 1; setTimeout(function () { tagOld().catch(function () {}); }, 3000); }   /* an admin tags older files once */
+  }
+  /* ---------- access (JP 2026-11-16): what each role may do in Documentation, and someone's own role on one project. The Worker
+     checks the same rules on every write and sends nobody a project they have no access to; this only draws the buttons. ---------- */
+  var ACTS = [['newp', 'New projects', 'Lage nye prosjekter', 'edit'], ['delp', 'Delete projects', 'Slette prosjekter', 'admin'], ['edit', 'Choose types and change the list', 'Velge typer og endre listen', 'edit'],
+    ['send', 'Send requirements to the contractor', 'Sende krav til entreprenør', 'edit'], ['import', 'Import delivered files', 'Importere leverte filer', 'edit'], ['na', 'Mark “Not relevant”', 'Merke «Ikke relevant»', 'edit'],
+    ['approve', 'Approved / Not approved', 'Godkjent / Ikke godkjent', 'approve'],
+    ['types', 'Own project types', 'Egne prosjekttyper', 'admin'], ['rules', 'Client checklists and naming rules', 'Sjekklister og navneregler', 'admin'],
+    ['codes', 'The team’s code list in file naming', 'Teamets kodeliste i navngiving', 'admin']];
+  S.acc = { m: {}, pp: {}, tr: {} };
+  async function loadAccess() { try { var j = await api('access'); S.acc = { m: j.m || {}, pp: j.pp || {}, tr: j.tr || {} }; } catch (e) {} }
+  /* what decides which records the server sends you: your role, your project roles and team access */
+  function accStamp() { var e = S.me && S.me.email; return JSON.stringify([S.me && S.me.member && S.me.member.role, S.acc.pp[e] || {}, S.acc.tr[e] || '']); }
+  function accMin(a, A) { A = A || S.acc; var d = ACTS.filter(function (x) { return x[0] === a; })[0]; return (A.m && A.m[a]) || (d ? d[3] : 'edit'); }
+  function gOfRaw(raw) { return raw ? drid('g', raw) : ''; }
+  function roleIn(g) { var me = S.me && S.me.member; if (!me) return 'none'; if (me.role === 'admin') return 'admin'; var pp = S.acc.pp[S.me.email] || {}; if (g && pp[g]) return pp[g]; return S.acc.tr[S.me.email] === 'none' ? 'none' : me.role; }
+  function canDo(a, raw) { if (a === 'see' || a === 'tools') return true; var r = roleIn(gOfRaw(raw)); return r !== 'none' && ROLES.indexOf(r) >= ROLES.indexOf(accMin(a)); }
+  function ownProjectRole() { var pp = S.acc.pp[S.me.email] || {}; return Object.keys(pp).some(function (g) { return ROLES.indexOf(pp[g]) >= 1; }); }
+  /* the projects for the access card: one per group (requirements and their control project are one) */
+  function accProjects() {
+    var out = {}; Object.keys(S.recs).forEach(function (id) { var r = S.recs[id]; if (!r || r.del || r.k !== 'dcp' || !r.d || !r.d.p) return; var raw = r.d.key === 'dctl' && r.d.p.krav ? r.d.p.krav : r.d.p.id, g = gOfRaw(raw); if (!out[g] || r.d.key === 'dckrav') out[g] = { g: g, name: r.d.p.name || '—' }; });
+    return Object.keys(out).map(function (g) { return out[g]; }).sort(function (a, b) { return a.name.localeCompare(b.name); });
+  }
+  function accessCard() {
+    var E = S.accEdit || (S.accEdit = JSON.parse(JSON.stringify(S.acc))), roles = ROLES.slice(), P = accProjects(), ppl = S.members.filter(function (m) { return m.role !== 'admin'; });
+    var h = '<details class="t-card t-acc"' + (S.accOpen ? ' open' : '') + ' data-accd><summary><b>' + L('Access – who may do what', 'Tilgang – hvem kan gjøre hva') + '</b><small class="t-small">' + L('Documentation', 'Dokumentasjon') + '</small></summary>';
+    h += '<p class="t-h">' + L('What each role can do', 'Hva hver rolle kan') + '</p><div class="t-mxw"><table class="t-mx"><thead><tr><th></th>' + roles.map(function (r) { return '<th>' + roleName(r) + '</th>'; }).join('') + '</tr></thead><tbody>' +
+      '<tr><td>' + L('See projects, lists and files · use the one-off tools', 'Se prosjekter, lister og filer · bruke engangsverktøyene') + '</td>' + roles.map(function () { return '<td><input type="checkbox" checked disabled></td>'; }).join('') + '</tr>' +
+      ACTS.map(function (a) { var mn = ROLES.indexOf(accMin(a[0], E)); return '<tr><td>' + L(a[1], a[2]) + '</td>' + roles.map(function (r, i) { return '<td><input type="checkbox" data-accm="' + a[0] + ':' + r + '"' + (i >= mn ? ' checked' : '') + (r === 'admin' ? ' disabled' : '') + ' aria-label="' + esc(L(a[1], a[2]) + ' – ' + roleName(r)) + '"></td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table></div>';
+    h += '<p class="t-small">' + L('Admins can always do everything. A role that can do something can also do it with the roles above it.', 'Admin kan alltid alt. Det en rolle kan, kan også rollene over den.') + '</p>';
+    h += '<p class="t-h">' + L('Who sees which projects', 'Hvem ser hvilke prosjekter') + '</p>';
+    if (!ppl.length || !P.length) h += '<p class="t-small">' + (ppl.length ? L('No projects yet.', 'Ingen prosjekter ennå.') : L('Everyone in the team is an admin.', 'Alle i teamet er admin.')) + '</p>';
+    else h += '<div class="t-mxw"><table class="t-mx t-mxp"><thead><tr><th>' + L('Person', 'Person') + '</th><th>' + L('In the team', 'I teamet') + '</th>' + P.map(function (p) { return '<th>' + esc(p.name) + '</th>'; }).join('') + '</tr></thead><tbody>' + ppl.map(function (m) {
+      var tr = E.tr[m.email] === 'none', pp = E.pp[m.email] || {};
+      return '<tr><td>' + esc(m.name) + '</td><td><select data-acctr="' + esc(m.email) + '" aria-label="' + esc(m.name) + '"><option value="">' + roleName(m.role) + '</option><option value="none"' + (tr ? ' selected' : '') + '>' + L('Only their projects', 'Bare egne prosjekter') + '</option></select></td>' +
+        P.map(function (p) { var v = pp[p.g] || ''; return '<td><select data-accpp="' + esc(m.email) + '|' + p.g + '"' + (v ? ' class="set"' : '') + ' aria-label="' + esc(m.name + ' – ' + p.name) + '"><option value="">' + (tr ? L('No access', 'Ingen tilgang') : L('As in the team', 'Som i teamet')) + '</option>' + [['none', L('No access', 'Ingen tilgang')], ['read', roleName('read')], ['edit', roleName('edit')], ['approve', roleName('approve')]].filter(function (o) { return !(tr && o[0] === 'none'); }).map(function (o) { return '<option value="' + o[0] + '"' + (v === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select></td>'; }).join('') + '</tr>';
+    }).join('') + '</tbody></table></div><p class="t-small">' + L('A contractor can have “Only their projects” in the team and Can edit on their own project – then they see only that project. The server checks this too, and never sends anyone a project they can’t see.', 'En entreprenør kan ha «Bare egne prosjekter» i teamet og Kan redigere på sitt prosjekt – da ser de bare det prosjektet. Serveren sjekker dette også, og sender aldri noen et prosjekt de ikke har tilgang til.') + '</p>';
+    var dirty = JSON.stringify(E) !== JSON.stringify(S.acc);
+    h += '<div class="t-btns"><button class="t-btn ghost" type="button" data-act="accstd">' + L('Back to the standard', 'Tilbake til standard') + '</button><button class="t-btn" type="button" data-act="accsave"' + (dirty ? '' : ' disabled') + '>' + L('Save access', 'Lagre tilgang') + '</button></div></details>';
+    return h;
+  }
+  /* older records and file pieces learn their project once, so the Worker can keep them from people without access (files: JP 2026-11-25 16:42) */
+  async function tagOld() {
+    var tags = {}, fg = {}, n = 0; Object.keys(S.recs).forEach(function (id) { var r = S.recs[id], raw = S.raw[id]; if (!r || r.del || !r.d) return;
+      if (r.k === 'dcp' && r.d.key === 'dctl') (r.d.p.files || []).forEach(function (f) { if (f && f.tf && f.tf.fid) { fg[f.tf.fid] = gOfRaw(r.d.p.krav || r.d.p.id); n++; } });
+      if (r.k === 'file' && r.d.fid && r.d.pid) { var gf = gOfPid(r.d.pid); if (gf) { fg[r.d.fid] = gf; n++; if (!(raw && raw.g)) tags[id] = gf; } }
+      if (r.k === 'upl' && r.d.pid && !(raw && raw.g)) { var gu = gOfPid(r.d.pid); if (gu) { tags[id] = gu; n++; } }   /* links follow their project (audit 2026-11-29) */
+      if ((raw && raw.g) || !/^(dcp|dcl)$/.test(r.k)) return; var g = '';
+      if (r.k === 'dcp') g = gOfRaw(r.d.key === 'dctl' && r.d.p.krav ? r.d.p.krav : r.d.p.id); else { var pr = S.recs[drid('p', r.d.key, r.d.pid)]; g = gOfRaw(r.d.key === 'dctl' && pr && pr.d && pr.d.p.krav ? pr.d.p.krav : r.d.pid); }
+      if (g) { tags[id] = g; n++; } });
+    var done = {}; try { done = JSON.parse(localStorage.getItem('team.fgdone') || '{}') || {}; } catch (e) {}
+    Object.keys(fg).forEach(function (fid) { if (done[fid]) { delete fg[fid]; n--; } });
+    if (n > 0) { await api('gtag', { method: 'POST', body: { g: tags, f: fg } }); Object.keys(fg).forEach(function (fid) { done[fid] = 1; }); try { localStorage.setItem('team.fgdone', JSON.stringify(done)); } catch (e) {} }
+    Object.keys(tags).forEach(function (id) { if (S.raw[id]) S.raw[id].g = tags[id]; });
+  }
+  async function saveAccess() {
+    /* older records learn their project first, so the Worker can keep them from people without access */
+    await tagOld();
+    var j = await api('access', { method: 'POST', body: S.accEdit });
+    S.acc = { m: j.m || {}, pp: j.pp || {}, tr: j.tr || {} }; S.accEdit = null; draw(); toast(L('Access saved', 'Tilgang lagret'));
+  }
+  async function loadMembers() {
+    var j = await api('members'); S.members = j.members || []; S.requests = j.requests || []; saveCache();
+    if (rank() >= 3) { try { S.invites = (await api('invites')).invites || []; } catch (e) {} }
+  }
+  function list(kind) { var out = []; for (var id in S.recs) { var r = S.recs[id]; if (r.k === kind && !r.del && r.d) out.push(r); } return out; }
+  function meetings() { return list('meeting').sort(function (a, b) { return (b.d.date + (b.d.from || '')).localeCompare(a.d.date + (a.d.from || '')); }); }
+  function actions() { return list('action'); }
+  function lockOf(id) { var l = S.locks[id]; return l && l.until > Date.now() && l.by !== S.me.email ? l : null; }
+
+  /* no signal (JP 23:46): a change waits on this device – already encrypted, never readable – and is sent when the line is
+     back (online event, every refresh). The newest version of a record wins; the version number is taken fresh on send. */
+  function qKey() { return 'team.q.' + S.tid; }
+  function queue() { try { return JSON.parse(localStorage.getItem(qKey()) || '[]'); } catch (e) { return []; } }
+  function setQueue(q) { try { if (q.length) localStorage.setItem(qKey(), JSON.stringify(q)); else localStorage.removeItem(qKey()); } catch (e) {} waitChip(); }
+  function enqueue(body) { var q = queue().filter(function (x) { return x.id !== body.id; }); q.push(body); setQueue(q); }
+  function waitChip() {
+    var n = queue().length, el = document.getElementById('tWait');
+    if (!n) { if (el) el.remove(); return; }
+    if (!el) { el = document.createElement('div'); el.id = 'tWait'; el.className = 't-qwait'; document.body.appendChild(el); }
+    el.textContent = L(n === 1 ? '1 change waiting for the connection' : n + ' changes waiting for the connection', n === 1 ? '1 endring venter på forbindelse' : n + ' endringer venter på forbindelse');
+  }
+  var flushing = false;
+  async function flush() {
+    if (flushing || !navigator.onLine) return; var q = queue(); if (!q.length) return; flushing = true;
+    try {
+      for (var i = 0; i < q.length; i++) {
+        var b = q[i], cur = S.recs[b.id];
+        try { var res = await api('rec', { method: 'PUT', body: Object.assign({}, b, { v: cur && cur.srvV != null ? cur.srvV : b.v }) }); if (cur) { cur.v = res.v; cur.srvV = res.v; cur.t = res.t; } q[i] = null; }
+        catch (err) {
+          if (err.offline) break;
+          if (err.status === 409) { var srv = err.data && err.data.rec; if (srv) { try { var r2 = await api('rec', { method: 'PUT', body: Object.assign({}, b, { v: srv.v }) }); if (cur) { cur.v = r2.v; cur.srvV = r2.v; } q[i] = null; continue; } catch (e2) {} } }
+          q[i] = null; toast(failMsg(err));   /* refused for good (a role, a lock): dropped, the server's version stays */
+        }
+      }
+      setQueue(q.filter(Boolean));
+      if (!queue().length) { toast(L('Changes made without signal are saved', 'Endringer gjort uten forbindelse er lagret')); await pull(false).catch(function () {}); draw(); }
+    } finally { flushing = false; }
+  }
+  window.addEventListener('online', function () { flush(); });
+  async function putRec(kind, id, data, sum, g, quiet) {
+    var e = S.me.team.epoch, cur = S.recs[id];
+    var s = await seal(data, id + '|' + kind + '|' + e, e);
+    var sm = undefined;   /* no change log – nothing about the change is sent (JP 2026-11-24 22:57) */
+    try {
+      var body = { id: id, k: kind, e: e, iv: s.iv, ct: s.ct, v: cur ? cur.v : 0, s: sm }; if (g) body.g = g;
+      var res = await api('rec', { method: 'PUT', body: body });
+      S.recs[id] = { id: id, k: kind, v: res.v, t: res.t, by: S.me.email, e: e, d: data };
+      S.raw[id] = { id: id, k: kind, e: e, iv: s.iv, ct: s.ct, v: res.v, t: res.t, by: S.me.email, seq: res.seq }; saveCache();
+      S.seq = Math.max(S.seq, res.seq - 1);
+      return true;
+    } catch (err) {
+      if (err.offline) { enqueue(Object.assign({ id: id, k: kind, e: e, iv: s.iv, ct: s.ct, v: cur ? cur.v : 0, s: sm }, g ? { g: g } : {})); S.recs[id] = Object.assign({}, cur || {}, { id: id, k: kind, by: S.me.email, e: e, d: data, del: 0, pending: 1 }); return true; }
+      if (err.status === 409) await pull(false).catch(function () {});
+      if (quiet) { if (err.status === 409 && quiet !== 2) return putRec(kind, id, data, sum, g, 2); return false; }   /* a small record of your own (where you left off): no message, one more try after another device's copy */
+      toast(failMsg(err)); return false;
+    }
+  }
+  async function delRec(id, sum) {
+    var cur = S.recs[id]; if (!cur) return false;
+    var e = S.me.team.epoch, sm = undefined;   /* no change log (JP 2026-11-24 22:57) */
+    try { var res = await api('rec', { method: 'PUT', body: { id: id, k: cur.k, del: true, v: cur.v, s: sm } }); cur.del = 1; cur.v = res.v; if (S.raw[id]) { S.raw[id] = Object.assign({}, S.raw[id], { del: 1, v: res.v }); saveCache(); } return true; }
+    catch (err) { if (err.offline) { enqueue({ id: id, k: cur.k, del: true, v: cur.v, s: sm }); cur.del = 1; return true; } toast(failMsg(err)); return false; }
+  }
+
+  /* where you are: #overview, #meetings, #m=<id>, #actions (#team and #req open Settings → The team / Requests) */
+  S.tab = function () { var h = location.hash.slice(1); if (/^(docs|files|d[cr]=|in=)/.test(h) && !dtabsOn().length) return 'overview'; if (/^m=/.test(h)) return 'meetings'; if (/^(d[cr]|in)=/.test(h) || h === 'files') return 'docs'; if (/^search=/.test(h)) return 'search';   /* no menu item lit while you search (live review 2026-11-25) */
+    return /^(overview|meetings|actions|docs)$/.test(h) ? h : 'overview'; };
+  window.addEventListener('hashchange', function () { if (S.edit) endEdit(true); closeSheet(true); draw(); window.scrollTo(0, 0); });
+
+  function palCfg() { var r = S.recs.cfgpalette; return r && !r.del && r.d && window.__teamPals && window.__teamPals[r.d.p] ? r.d.p : 'std'; }
+  function palSync() { var id = palCfg(), cur = document.documentElement.getAttribute('data-pal') || 'std'; if (id !== cur) window.__teamPal(id === 'std' ? '' : id); try { localStorage.setItem('team.pal.' + S.tid, id === 'std' ? '' : id); } catch (e) {} }
+  function palAdmin() {
+    if (rank() < 3 || !window.__teamPals) return '';
+    var P = window.__teamPals, cur = palCfg(), ids = ['std'].concat(Object.keys(P).filter(function (k) { return P[k]; }));
+    return '<p class="t-h">' + L('Colours', 'Farger') + '</p><div class="t-pals" role="radiogroup" aria-label="' + L('The team\'s colours', 'Teamets farger') + '">' + ids.map(function (id) {
+      var p = P[id], name = id === 'std' ? L('Berry (standard)', 'Bær (standard)') : L(p.n[0], p.n[1]), sw = id === 'std' ? '#9d174d' : p.sw;
+      return '<button type="button" class="t-pal" role="radio" aria-checked="' + (id === cur) + '" data-act="pal" data-pal="' + id + '"><span class="t-palsw" style="background:' + sw + '"></span>' + esc(name) + '</button>'; }).join('') +
+      '</div><p class="t-small">' + L('Everyone in the team sees these colours.', 'Alle i teamet ser disse fargene.') + '</p>';
+  }
+  /* a dropdown that is open is never redrawn under you (JP 2026-11-25 "boxes … do not keep themselves open"): from the press on a <select> until
+     you pick, leave it or press Escape, a redraw waits and runs right after */
+  /* the opening waits until the popup has been drawn (JP 2026-11-26 20:14 "stuttering"): building a big popup took 60–100 ms, and an animation
+     started in that same frame jumped half-way – now it is held still until two frames later, then runs smoothly from the start */
+  /* tests (webdriver) click right away: popups and page fades don't move under them there (a test can switch them back on with __ovAnim) */
+  if (navigator.webdriver && !window.__ovAnim) document.documentElement.classList.add('t-still');
+  function holdAnim(o) { o.classList.add('ov-wait'); requestAnimationFrame(function () { requestAnimationFrame(function () { o.classList.remove('ov-wait'); }); }); }
+  /* a popup opens with a short fade once; when a redraw puts the same popup back it gets .ov-still, so the opening never replays (JP 2026-11-25) */
+  (function () { var SEL = '.dcn-ov, .dx-tov, .t-sheetbg, .t-edov', open = {}, gone = {}, born = {}, seen = typeof WeakSet === 'function' ? new WeakSet() : null;   /* seen: a node only moved (a popup lifted to the page's end) is not a redraw */
+    var key = function (o) { var c = o.firstElementChild; return String(o.className).replace(/\b(ov-still|ov-wait|ov-ghost|dcn-lifted)\b/g, '').replace(/\s+/g, ' ').trim() + '|' + ((c && c.getAttribute('aria-label')) || ''); };
+    var each = function (n, f) { if (!n || n.nodeType !== 1) return; if (n.classList.contains('ov-ghost')) return; if (n.matches(SEL)) f(n); [].forEach.call(n.querySelectorAll(SEL), function (x) { if (!x.classList.contains('ov-ghost')) f(x); }); };
+    /* closing fades too (JP 2026-11-26 20:55): a popup taken away is put back for a moment as a copy that can't be touched (.ov-ghost) and fades out;
+       a popup drawn again in the same moment is a redraw, not a close. Scroll positions are carried over, so the copy doesn't jump. */
+    var SCR = typeof Set === 'function' ? new Set() : null;
+    document.addEventListener('scroll', function (e) { var t = e.target; if (SCR && t && t.nodeType === 1 && t.closest && t.closest(SEL)) { t.__st = t.scrollTop; SCR.add(t); } }, true);
+    var calm = function () { var de = document.documentElement; return (navigator.webdriver && !window.__ovGhost) || document.hidden || de.classList.contains('mo-off') || (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches); };
+    var ghost = function (o) { if (calm() || o.classList.contains('ov-ghost')) return; var g = o.cloneNode(true), sc = [];
+      if (SCR) SCR.forEach(function (t) { if (!t.isConnected && (t === o || o.contains(t))) { sc.push(t); SCR.delete(t); } });
+      g.classList.remove('ov-wait'); g.classList.add('ov-still', 'ov-ghost'); g.setAttribute('aria-hidden', 'true'); g.inert = true; g.removeAttribute('id'); [].forEach.call(g.querySelectorAll('[id]'), function (x) { x.removeAttribute('id'); });
+      document.body.appendChild(g);
+      if (sc.length) { var A = [o].concat([].slice.call(o.querySelectorAll('*'))), B = [g].concat([].slice.call(g.querySelectorAll('*'))); sc.forEach(function (t) { var i = A.indexOf(t); if (i >= 0 && B[i]) B[i].scrollTop = t.__st; }); }
+      setTimeout(function () { g.remove(); if (!document.querySelector('.dcn-ov:not(.ov-ghost), .dx-tov:not(.ov-ghost)')) document.documentElement.classList.remove('dcn-modal'); }, 200); };
+    new MutationObserver(function (ms) { var shut = []; ms.forEach(function (m) {
+      [].forEach.call(m.addedNodes, function (n) { each(n, function (o) { var k = key(o); if (!(seen && seen.has(o)) && (open[k] || (gone[k] && Date.now() - gone[k] < 600))) { var el = Date.now() - (born[k] || 0); if (el < 380) { o.style.animationDelay = -el + 'ms'; if (o.firstElementChild) o.firstElementChild.style.animationDelay = -el + 'ms'; } else o.classList.add('ov-still'); } else if (!(seen && seen.has(o))) { born[k] = Date.now(); holdAnim(o); } if (seen) seen.add(o); open[k] = (open[k] || 0) + 1; delete gone[k]; }); });
+      [].forEach.call(m.removedNodes, function (n) { each(n, function (o) { var k = key(o); open[k] = (open[k] || 1) - 1; if (open[k] <= 0) { delete open[k]; gone[k] = Date.now(); } shut.push([o, k]); }); });
+    }); shut.forEach(function (x) { if (!x[0].isConnected && !open[x[1]]) ghost(x[0]); }); }).observe(document.body, { childList: true, subtree: true }); })();
+  /* a new version comes in by itself (JP 2026-11-25 – his tab ran code from before the last release): Team notes the files it started with and looks
+     again when it opens, when you come back to it and every 5 minutes; with nothing open or being typed it reloads quietly, otherwise a small button offers it */
+  var BUILD = '3c1c07d7c211';   /* stamped by _team/build.py – the same as /version.txt for this release */
+  var VT = 0;
+  function calmNow() { var ae = document.activeElement; return !S.edit && !S.sheet && !document.querySelector('.dcn-ov, .dx-tov, .xv, .fdz-ov, .dc-sharing') && !(ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) && !(window.__selOpen && window.__selOpen()); }
+  function verCheck() { if (!BUILD || Date.now() - VT < 20000 || !navigator.onLine) return; VT = Date.now();
+    fetch('/version.txt', { cache: 'no-store', credentials: 'same-origin' }).then(function (r) { return r.ok ? r.text() : ''; }).then(function (v) { v = String(v || '').trim(); if (!/^[0-9a-f]{12}$/.test(v) || v === BUILD) return;
+      var tried = ''; try { tried = sessionStorage.getItem('team.upd') || ''; } catch (e) {}
+      if (tried !== v && calmNow()) { try { sessionStorage.setItem('team.upd', v); } catch (e) {} location.reload(); return; }   /* once per new version, so it can never loop */
+      if (!document.getElementById('tUpd')) { var b = document.createElement('button'); b.id = 'tUpd'; b.type = 'button'; b.className = 't-upd'; b.textContent = L('New version – update', 'Ny versjon – oppdater'); b.onclick = function () { location.reload(); }; document.body.appendChild(b); } }, function () {}); }
+  window.__verCheck = function () { VT = 0; verCheck(); };
+  setTimeout(verCheck, 1500); setInterval(verCheck, 300000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) verCheck(); }); window.addEventListener('focus', verCheck);
+  var SELO = null, SELT = 0;
+  function selOpen() { return !!(SELO && SELO.isConnected && document.activeElement === SELO && Date.now() - SELT < 30000); }
+  window.__selOpen = selOpen;
+  function selDone() { if (!SELO) return; SELO = null; setTimeout(function () { if (S.drawLater) { S.drawLater = false; draw(); } window.dispatchEvent(new Event('sel:done')); }, 30); }
+  document.addEventListener('pointerdown', function (e) { var sl = e.target && e.target.closest && e.target.closest('select'); if (sl) { SELO = sl; SELT = Date.now(); } else if (SELO) selDone(); }, true);
+  document.addEventListener('keydown', function (e) { var t = e.target; if (t && t.tagName === 'SELECT' && /^( |Enter|ArrowDown|ArrowUp|F4)$/.test(e.key)) { SELO = t; SELT = Date.now(); } else if (SELO && (e.key === 'Escape' || e.key === 'Tab')) selDone(); }, true);
+  document.addEventListener('change', function (e) { if (e.target === SELO) selDone(); }, true);
+  document.addEventListener('focusout', function (e) { if (e.target === SELO) selDone(); }, true);
+  /* search as you type (live review 2026-11-25: nothing showed until Enter) */
+  var srchT = 0;
+  document.addEventListener('input', function (e) { var t = e.target; if (!t.matches || !t.matches('.t-srch input[name=q]')) return; clearTimeout(srchT);
+    srchT = setTimeout(function () { history.replaceState(null, '', '#search=' + encodeURIComponent(t.value.trim())); draw(); }, 250); });
+  function draw() {
+    var hh = location.hash.slice(1); if (hh === 'team' || hh === 'req') { history.replaceState(null, '', '#overview'); S.setTab = hh === 'team' ? 'members' : hh; setTimeout(settingsSheet, 0); }   /* old links and the overview card */
+    refreshSet();
+    palSync();
+    if (!S.me || !S.me.member) return;
+    if (S.unlocked === false) return;   /* locked after a while without use: the unlock screen stays */
+    if (selOpen()) { S.drawLater = true; return; }
+    S.stale = false; lockKeep();   /* the team's lock time, kept for the next start (read before the keys are opened) */
+    clearTimeout(S.needsT); S.needsT = setTimeout(pushNeeds, 2500);   /* the contractors' lists follow the project */
+    var h = location.hash.slice(1), body;
+    if (S.edit) body = (S.edit.isNew || !S.recs[S.edit.id] ? (({ overview: viewOverview, meetings: viewMeetings, actions: viewActions, docs: viewDocs })[S.edit.from] || viewMeetings)() : viewMeeting(S.edit.id)) +   /* the page you were on stays behind the new meeting – it changed to Møter and flickered (JP 2026-11-25) */ '<div class="t-edov"><div class="t-edsheet" role="dialog" aria-modal="true">' + viewEdit() + '</div></div>';   /* a popup over the page, not a page of its own (JP 2026-11-17 21:39) */
+    else if (/^m=/.test(h)) body = viewMeeting(h.slice(2));
+    else if (/^search=/.test(h)) body = viewSearch(decodeURIComponent(h.slice(7)));
+    else if (/^in=/.test(h)) body = viewInsp(h.slice(3));
+    else body = ({ overview: viewOverview, meetings: viewMeetings, actions: viewActions, docs: viewDocs })[S.tab()]();
+    var tab = S.tab();
+    var dKey = function (d) { var sm = d.querySelector('summary'); return d.className + '|' + (sm ? sm.textContent.trim() : ''); }, dWas = {};
+    [].forEach.call($app.querySelectorAll('details'), function (d) { if (!d.closest('.dc-host, #wkDocCtl, #wkDocReq')) dWas[dKey(d)] = d.open; });   /* a box you opened or closed stays that way when the page is drawn again (JP 2026-11-17 19:59) */
+    var html = body + '<nav class="t-tabs t-noprint" aria-label="' + L('Team', 'Team') + '">' + [['overview', 'home', L('Overview', 'Oversikt')], ['meetings', 'cal', L('Meetings', 'Møter')], ['actions', 'check', L('Actions', 'Oppgaver')], ['docs', 'docs', L('Documentation', 'Dokumentasjon')], ].filter(function (t) { return t[0] !== 'docs' || dtabsOn().length; }).map(function (t) {
+      return '<button type="button" data-go="' + t[0] + '" aria-current="' + (tab === t[0]) + '">' + ic(t[1]) + '<span>' + t[2] + '</span></button>';
+    }).join('') + '</nav>';
+    if (html === S.lastHtml && $app.querySelector(':scope > .t-tabs')) return;   /* nothing changed: leave the page alone – redrawing it every 15 s made Team stutter (JP 2026-11-17 21:35) */
+    var keepC = document.getElementById('wkDocCtl'), keepR = document.getElementById('wkDocReq'), vkey = h + '|' + tab + '|' + (S.dtab || '') + '|' + !!S.edit;
+    if (keepC && !keepC.childElementCount) keepC = null; if (keepR && !keepR.childElementCount) keepR = null;
+    S.lastHtml = html; $app.innerHTML = html; rqBadge();
+    if (/^search=/.test(h) && !S.sheet && !S.edit) { var qi = $app.querySelector('.t-srch input[name=q]'); if (qi) { qi.focus(); var qn = qi.value.length; try { qi.setSelectionRange(qn, qn); } catch (x) {} } }   /* ready to type at once, and still there after each live result (live review 2026-11-25) */
+    /* Documentation keeps its own page (and an open popup or dropdown in it) when Team redraws around it – it was rebuilt from "Loading …" each time */
+    [[keepC, 'wkDocCtl'], [keepR, 'wkDocReq']].forEach(function (x) { var nu = x[0] && document.getElementById(x[1]); if (nu && nu !== x[0]) { x[0].hidden = nu.hidden; nu.replaceWith(x[0]); } });
+    /* a new page or tab fades in (short and calm; off with reduced motion) */
+    if (S.vkey && S.vkey !== vkey && !S.edit && !S.wasEdit) { $app.classList.remove('t-enter'); void $app.offsetWidth; $app.classList.add('t-enter'); holdAnim($app); clearTimeout(S.enterT); S.enterT = setTimeout(function () { $app.classList.remove('t-enter'); }, 400); }
+    S.vkey = vkey; S.wasEdit = !!S.edit; try { if (S.me && S.me.team && S.me.team.name) localStorage.setItem('team.lastName', S.me.team.name); } catch (e) {} if (window.__teamSwitchDone) setTimeout(window.__teamSwitchDone, 350);
+    document.documentElement.classList.toggle('t-modal', !!S.edit);
+    [].forEach.call($app.querySelectorAll('details'), function (d) { var w = dWas[dKey(d)]; if (w !== undefined && d.open !== w) d.open = w; if (d.hasAttribute('data-accd')) S.accOpen = d.open; });
+    if (tab === 'docs' && !S.edit) { docsReady(); if (S.dtab === 'files') loadUploads(); }
+  }
+  function head(title, sub, back, keep) {
+    return '<div class="t-top t-noprint">' + (back ? '<a class="t-back" href="#' + back[0] + '">' + ic('back') + esc(back[1]) + '</a>' : '<small>' + esc(location.host) + '</small>') +
+      '<span class="t-topr">' + (S.me.isOwner && !back && TEAM_CMD ? '<a class="t-tocmd" href="' + TEAM_CMD + '/cmd/work/" target="_blank" rel="noopener" title="' + L('Open /cmd', 'Åpne /cmd') + '">cmd ↗</a>' : '') + '<a class="t-icon" href="#search=" aria-label="' + L('Search', 'Søk') + '">' + ic('search') + '</a>' + (S.teams.length > 1 || S.me.isOwner ? '<button class="t-icon" type="button" data-act="teams" aria-label="' + L('Your teams', 'Teamene dine') + '">' + ic('swap') + '</button>' : '') + '<button class="t-icon" type="button" data-act="settings" aria-label="' + L('Settings', 'Innstillinger') + '">' + ic('gear') + '</button></span></div>' +
+      '<div class="t-title"><h1>' + esc(title) + '</h1>' + (sub ? '<p' + (keep ? ' class="t-keep"' : '') + '>' + esc(sub) + '</p>' : '') + '</div>';
+  }
+
+  /* what's new since your last visit (JP 23:46): what others did, counted by kind; "Seen" clears it. The app badge shows
+     your new actions; with notifications on, this device tells you about a new action while Team is open in the background. */
+  function seenKey() { return 'team.seen.' + S.tid; }
+  function seenSeq() { var v = null; try { v = localStorage.getItem(seenKey()); } catch (e) {} if (v == null) { try { localStorage.setItem(seenKey(), String(S.seq)); } catch (e) {} return S.seq; } return +v || 0; }
+  function news() {
+    var since = seenSeq(), n = { mine: 0, act: 0, meet: 0, docs: {}, by: {} };
+    for (var id in S.recs) { var r = S.recs[id]; if (!r.seq || r.seq <= since || r.by === S.me.email || r.del) continue;
+      n.by[r.by] = 1;
+      if (r.k === 'action' && r.d) { if (r.d.owner === S.me.email && !r.d.done) n.mine++; else n.act++; }
+      else if (r.k === 'meeting') n.meet++;
+      else if (DK[r.k] && r.d) n.docs[(r.d.p && r.d.p.name) || r.d.pid || r.k] = 1; }
+    n.ndocs = Object.keys(n.docs).length; n.total = n.mine + n.act + n.meet + n.ndocs; return n;
+  }
+  function badge(n) { try { if (navigator.setAppBadge) { if (n) navigator.setAppBadge(n); else navigator.clearAppBadge(); } } catch (e) {} }
+  function notifyMe(title, body) {
+    try { if (localStorage.getItem('team.notify') !== '1' || !window.Notification || Notification.permission !== 'granted' || !document.hidden) return; new Notification(title, { body: String(body || '').slice(0, 120), tag: 'team-' + S.tid, icon: '/icon-192.png' }); } catch (e) {}
+  }
+  function newsCard() {
+    var n = news(); badge(n.mine); if (!n.total) return '';
+    var who = Object.keys(n.by).map(nameOf).slice(0, 3).join(', ');
+    var lines = [n.mine ? L(n.mine + (n.mine === 1 ? ' new action for you' : ' new actions for you'), n.mine + (n.mine === 1 ? ' ny oppgave til deg' : ' nye oppgaver til deg')) : '', n.act ? L(n.act + (n.act === 1 ? ' action changed' : ' actions changed'), n.act + (n.act === 1 ? ' oppgave endret' : ' oppgaver endret')) : '',
+      n.meet ? L(n.meet + (n.meet === 1 ? ' meeting' : ' meetings') + ' new or changed', n.meet + (n.meet === 1 ? ' møte' : ' møter') + ' nye eller endret') : '', n.ndocs ? L('Changes in ' + n.ndocs + (n.ndocs === 1 ? ' document project' : ' document projects'), 'Endringer i ' + n.ndocs + (n.ndocs === 1 ? ' dokumentprosjekt' : ' dokumentprosjekter')) : ''].filter(Boolean);
+    return '<div class="t-card acc t-news"><h2>' + L('Since your last visit', 'Siden sist') + '</h2><ul>' + lines.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul><p class="t-small">' + esc(L('By ', 'Av ') + who) + '</p><button class="t-btn sm" type="button" data-act="seen">' + L('Seen', 'Sett') + '</button></div>';
+  }
+  /* search in the team (JP 23:46) – also opened from /cmd's search (#search=…); everything is searched here, on the device */
+  function viewSearch(q) {
+    var words = String(q || '').toLowerCase().split(/\s+/).filter(Boolean), hit = function (o) { var hay = JSON.stringify(o).toLowerCase(); return words.every(function (w) { return hay.indexOf(w) > -1; }); };
+    var out = head(L('Search', 'Søk'), '', ['overview', L('Overview', 'Oversikt')]) + '<form class="t-form t-srch" data-form="search"><input name="q" type="search" value="' + esc(q) + '" placeholder="' + esc(L('Search meetings, actions and documents', 'Søk i møter, oppgaver og dokumenter')) + '" autocomplete="off"></form>';
+    if (!words.length) return out;
+    var ms = meetings().filter(function (m) { return hit(m.d); }), as = actions().filter(function (a) { return hit(a.d); }), ds = [];
+    (docRO().dctl || []).forEach(function (p) { var ls = (p.lines || []).filter(function (l) { return hit(l); }),
+      /* a delivered file by its own name too – one not on a plan line yet is only in p.files (JP 2026-11-30 06:07: "gulvsluk" found nothing) */
+      onL = {}; ls.forEach(function (l) { (l.files || []).forEach(function (f) { onL[f.id || f] = 1; }); });
+      var fs = (p.files || []).filter(function (f) { return f && f.name && !f.nf && !onL[f.id] && hit({ n: f.name }); });
+      if (hit({ n: p.name, no: p.no, who: p.who, t: p.trade }) || ls.length || fs.length) ds.push({ p: p, n: ls.length + fs.length, ls: ls, fs: fs }); });
+    if (!ms.length && !as.length && !ds.length) return out + '<p class="t-empty">' + esc(L('Nothing found for “' + q + '”.', 'Fant ingenting for «' + q + '».')) + '</p>';
+    if (ms.length) out += '<p class="t-h">' + L('Meetings', 'Møter') + '</p>' + ms.slice(0, 30).map(meetingCard).join('');
+    if (as.length) out += '<p class="t-h">' + L('Actions', 'Oppgaver') + '</p>' + actionList(as.slice(0, 50), true);
+    if (ds.length) out += '<p class="t-h">' + L('Documentation', 'Dokumentasjon') + '</p><ul class="t-list">' + ds.slice(0, 30).map(function (x) { return '<li><a class="t-row" href="#dc=' + esc(x.p.id) + '"><span class="grow"><span>' + esc(x.p.name) + '</span><small>' + esc(x.n ? L(x.n + ' matching documents', x.n + ' treff i dokumentene') : L('The project', 'Prosjektet')) + '</small></span></a></li>' +
+      /* the matching lines themselves, each opening the project on that line (live review 2026-11-25: the hit opened the last step) */
+      x.ls.slice(0, 8).map(function (l) { return '<li class="t-srline"><a class="t-row" href="#dc=' + esc(x.p.id) + '&l=' + esc(l.id) + '"><span class="t-code">' + esc(l.code || '') + '</span><span class="grow"><span>' + esc(String(l.planned || l.sys || l.type || '').replace(new RegExp('^' + String(l.code || '').replace(/[^0-9A-Za-z]/g, '') + '\\b\\s*'), '') || l.code || '') + '</span>' + (l.planned && l.sys ? '<small>' + esc(l.sys) + '</small>' : '') + '</span></a></li>'; }).join('') +
+      (x.ls.length > 8 ? '<li class="t-srline t-small">' + esc(L('… and ' + (x.ls.length - 8) + ' more', '… og ' + (x.ls.length - 8) + ' til')) + '</li>' : '') +
+      /* matching files open Levering with that file on the card */
+      x.fs.slice(0, 8).map(function (f) { return '<li class="t-srline"><a class="t-row" href="#dc=' + esc(x.p.id) + '" data-act="srFile" data-p="' + esc(x.p.id) + '" data-f="' + esc(f.id) + '"><span class="t-code"><i class="bi bi-file-earmark-text"></i></span><span class="grow"><span>' + esc(f.name) + '</span><small>' + esc(L('Delivered file', 'Levert fil')) + '</small></span></a></li>'; }).join('') +
+      (x.fs.length > 8 ? '<li class="t-srline t-small">' + esc(L('… and ' + (x.fs.length - 8) + ' more files', '… og ' + (x.fs.length - 8) + ' filer til')) + '</li>' : ''); }).join('') + '</ul>';
+    return out;
+  }
+  function viewOverview() {
+    var t = today(), ms = meetings(), nd = new Date(), hm = ('0' + nd.getHours()).slice(-2) + ':' + ('0' + nd.getMinutes()).slice(-2);
+    /* a meeting that has ended today is not "next" (JP 2026-11-25 review: 09:00 still shown at 19:30) */
+    var ahead = function (m) { return m.d.date > t || (m.d.date === t && (m.d.to || m.d.from || '23:59') >= hm); };
+    var next = ms.filter(ahead).sort(function (a, b) { return (a.d.date + (a.d.from || '')).localeCompare(b.d.date + (b.d.from || '')); })[0] || ms[0];
+    var mine = actions().filter(function (a) { return !a.d.done && a.d.owner === S.me.email; }).sort(byDue);
+    var out = head(S.me.team.name, nMembers(S.members.length) + L(' · your role: ', ' · din rolle: ') + roleName(S.me.member.role));
+    out += welcomeCard();
+    out += '<div class="t-cols"><div class="t-col">' + hereCard() + clockCard() + newsCard();   /* "Denne uka" is gone – Oversikt shows what needs doing (JP 2026-11-24 22:57) */
+    if (rank() >= 3 && S.requests.length) out += '<a class="t-card acc t-link" href="#req"><h2>' + L(S.requests.length + ' waiting to join', S.requests.length + ' venter på å bli med') + '</h2><span class="t-small">' + L('Check their code and approve them under Team.', 'Sjekk koden deres og godkjenn dem under Team.') + '</span></a>';
+    out += '<p class="t-h">' + (next && ahead(next) ? L('Next meeting', 'Neste møte') : L('Latest meeting', 'Siste møte')) + '</p>';
+    out += next ? meetingCard(next) : '<div class="t-card"><p class="t-empty">' + L('No meetings yet.', 'Ingen møter ennå.') + '</p>' + (rank() >= 1 ? '<button class="t-btn" type="button" data-act="newMeeting">' + ic('plus') + L('New meeting', 'Nytt møte') + '</button>' : '') + '</div>';
+    out += '<p class="t-h"><span>' + L('My open actions', 'Mine åpne oppgaver') + '</span><span>' + mine.length + '</span></p>';
+    out += mine.length ? actionList(mine) : '<p class="t-empty">' + L('Nothing open for you.', 'Ingenting åpent for deg.') + '</p>';
+    out += '</div><div class="t-col">' + projectsCard() + '</div></div>';   /* two columns on a computer (JP 2026-11-17 11:43) */
+    return out;
+  }
+  /* a welcome guide for someone new to the team (2026-11-20, plan Part 4): what to do first and where things are –
+     until they close it (kept per team on this device) */
+  function welcomeCard() {
+    var key = 'team.welcome.' + S.tid; try { if (localStorage.getItem(key) || (navigator.webdriver && !window.__welcomeTest)) return ''; } catch (e) { return ''; }   /* tests skip it, like the switch screen */
+    var steps = [
+      ['home', L('Overview', 'Oversikt'), L('Your open actions and the next meeting – start here each day.', 'Dine åpne oppgaver og neste møte – start her hver dag.')],
+      ['docs', L('Documentation', 'Dokumentasjon'), L('The document requirements, what has come in and the report for each project.', 'Dokumentkravene, det som har kommet inn og rapporten for hvert prosjekt.')],
+      ['cal', L('Meetings', 'Møter'), L('Agendas, minutes and the actions that come out of them.', 'Saksliste, referat og oppgavene som kommer ut av dem.')],
+      ['check', L('Actions', 'Oppgaver'), L('What you and the others are to do, with deadlines.', 'Hva du og de andre skal gjøre, med frister.')],
+      ['gear', L('Settings', 'Innstillinger'), L('Turn on notifications to hear when something changes – only who changed what kind, never the content.', 'Slå på varsler for å høre når noe endres – bare hvem som endret hva slags, aldri innholdet.')]
+    ];
+    return '<div class="t-card t-welcome"><div class="t-whead"><h2>' + L('Welcome to ', 'Velkommen til ') + esc(S.me.team.name) + '</h2><button class="t-btn sm ghost" type="button" data-act="welcomeOk">' + L('Got it', 'Skjønner') + '</button></div><p class="t-small">' + L('Everything here is encrypted in your browser – the server never sees what you write.', 'Alt her krypteres i nettleseren din – serveren ser aldri det du skriver.') + '</p><ol class="t-wsteps">' +
+      steps.map(function (s) { return '<li>' + ic(s[0]) + '<span><b>' + esc(s[1]) + '</b><small>' + esc(s[2]) + '</small></span></li>'; }).join('') + '</ol></div>';
+  }
+  function meetingCard(m) {
+    var open = actions().filter(function (a) { return a.d.meeting === m.id && !a.d.done; }).length;
+    var who = (m.d.att || []).length + (lines(m.d.guests).length);
+    return '<a class="t-card t-link" href="#m=' + m.id + '"><h2>' + esc(m.d.title || L('Meeting', 'Møte')) + '</h2><span class="t-small">' + esc(fmtDate(m.d.date)) + (m.d.from ? ' · ' + esc(m.d.from) : '') + ' · ' + L(who + ' attending', who + ' deltar') + (open ? ' · ' + L(open + ' open actions', open + ' åpne oppgaver') : '') + '</span>' + (lockOf(m.id) ? '<p class="t-small"><span class="t-chip acc">' + esc(L(nameOf(lockOf(m.id).by) + ' is writing', nameOf(lockOf(m.id).by) + ' skriver')) + '</span></p>' : '') + '</a>';
+  }
+  function byDue(a, b) { return (a.d.due || '9999').localeCompare(b.d.due || '9999'); }
+  function actionList(xs, showMeeting) {
+    var t = today();
+    return '<ul class="t-list">' + xs.map(function (a) {
+      var late = !a.d.done && a.d.due && a.d.due < t, m = a.d.meeting && S.recs[a.d.meeting] && S.recs[a.d.meeting].d;
+      return '<li class="' + (a.d.done ? 'done' : '') + '"><input type="checkbox" data-tick="' + a.id + '"' + (a.d.done ? ' checked' : '') + (rank() < 1 ? ' disabled' : '') + ' aria-label="' + esc(L('Done: ', 'Ferdig: ') + a.d.text) + '">' +
+        '<button class="t-row" type="button" data-act="editAction" data-id="' + a.id + '"' + (rank() < 1 ? ' disabled' : '') + '><span class="grow"><span>' + esc(a.d.text) + '</span><small>' + esc(nameOf(a.d.owner)) +
+        (a.d.due ? ' · <span class="' + (late ? 't-warn' : '') + '">' + esc((late ? L('Overdue · ', 'Forfalt · ') : L('Due ', 'Frist ')) + fmtDate(a.d.due)) + '</span>' : '') + (showMeeting && m ? ' · ' + esc(m.title) : '') + (a.d.doc && docOf(a.d.doc) ? ' · ' + esc(L('Document: ', 'Dokument: ') + docLabel(docOf(a.d.doc))) : '') + '</small></span></button></li>';
+    }).join('') + '</ul>';
+  }
+
+  function viewMeetings() {
+    var ms = meetings();
+    var out = head(L('Meetings', 'Møter'), L(ms.length + ' meetings', ms.length + ' møter'));
+    if (rank() >= 1) out += '<button class="t-btn wide" type="button" data-act="newMeeting">' + ic('plus') + L('New meeting', 'Nytt møte') + '</button><p></p>';
+    out += ms.length ? ms.map(meetingCard).join('') : '<p class="t-empty">' + L('No meetings yet.', 'Ingen møter ennå.') + '</p>';
+    return out;
+  }
+
+  function carried(m) {
+    return actions().filter(function (a) { var src = a.d.meeting && S.recs[a.d.meeting]; return a.d.meeting !== m.id && !a.d.done && src && src.d && !src.del && src.d.date < m.d.date; }).sort(byDue);
+  }
+  function viewMeeting(id) {
+    var m = S.recs[id];
+    if (!m || m.del || !m.d) return head(L('Meeting', 'Møte'), '', ['meetings', L('Meetings', 'Møter')]) + '<p class="t-empty">' + L('This meeting is not here (any more).', 'Dette møtet finnes ikke (lenger).') + '</p>';
+    var d = m.d, lk = lockOf(id), own = actions().filter(function (a) { return a.d.meeting === id; }).sort(byDue), co = carried(m);
+    var out = head(d.title || L('Meeting', 'Møte'), fmtDate(d.date, true) + (d.from ? ' · ' + d.from + (d.to ? '–' + d.to : '') : ''), ['meetings', L('Meetings', 'Møter')], true);   /* the date stays on a short window (review 14) */
+    if (lk) out += '<div class="t-banner t-noprint"><span class="t-dot"></span>' + esc(L(nameOf(lk.by) + ' is writing – you can read until they are done', nameOf(lk.by) + ' skriver – du kan lese til de er ferdige')) + '</div>';
+    out += '<div class="t-btns t-noprint">' + (rank() >= 1 && !lk ? '<button class="t-btn sm" type="button" data-act="edit" data-id="' + id + '">' + L('Edit', 'Rediger') + '</button>' : '') + '<button class="t-btn ghost sm" type="button" data-act="print">' + L('Export PDF', 'Eksporter PDF') + '</button></div>';
+    var att = (d.att || []).map(function (e) { return '<span class="t-chip">' + esc(nameOf(e)) + '</span>'; }).concat(lines(d.guests).map(function (g) { return '<span class="t-chip guest">' + esc(g) + ' (' + L('guest', 'gjest') + ')</span>'; }));
+    out += '<p class="t-h">' + L('Attending', 'Til stede') + '</p><div class="t-chips">' + (att.join('') || '<span class="t-empty">—</span>') + '</div>';
+    out += sec(L('Agenda', 'Agenda'), lines(d.agenda), true) + sec(L('Decisions', 'Vedtak'), lines(d.decisions)) + (d.notes ? '<p class="t-h">' + L('Notes', 'Notater') + '</p><div class="t-card"><p class="t-pre">' + esc(d.notes) + '</p></div>' : '');
+    out += '<p class="t-h"><span>' + L('Actions', 'Oppgaver') + '</span>' + (rank() >= 1 ? '<button class="t-btn ghost sm t-noprint" type="button" data-act="newAction" data-meeting="' + id + '">' + ic('plus') + L('Add', 'Legg til') + '</button>' : '') + '</p>';
+    out += own.length ? actionList(own) : '<p class="t-empty">' + L('No actions from this meeting.', 'Ingen oppgaver fra dette møtet.') + '</p>';
+    if (co.length) out += '<p class="t-h">' + L('Carried over from earlier meetings', 'Videreført fra tidligere møter') + '</p>' + actionList(co, true);
+    out += '<p class="t-printonly">' + esc(S.me.team.name) + ' · ' + esc(L('Exported ', 'Eksportert ') + fmtTime(Date.now())) + '</p>';
+    return out;
+  }
+  function sec(title, xs, ordered) { return '<p class="t-h">' + esc(title) + '</p><div class="t-card">' + (xs.length ? '<' + (ordered ? 'ol' : 'ul') + ' class="t-lines">' + xs.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</' + (ordered ? 'ol' : 'ul') + '>' : '<span class="t-empty">—</span>') + '</div>'; }
+
+  /* editing a meeting: one person at a time (the server holds a short lock that this device keeps renewing) */
+  async function startEdit(id, isNew) {
+    var r = await api('lock', { method: 'POST', body: { id: id, on: true } }).catch(function (e) { return e; });
+    if (r instanceof Error) { toast(failMsg(r)); return; }
+    var base = isNew ? { title: '', date: today(), from: '09:00', to: '10:00', att: [S.me.email], guests: '', agenda: '', decisions: '', notes: '' } : JSON.parse(JSON.stringify(S.recs[id].d));
+    S.edit = { id: id, isNew: !!isNew, d: base, from: S.tab() };
+    clearInterval(S.hb); S.hb = setInterval(function () { if (S.edit) api('lock', { method: 'POST', body: { id: S.edit.id, on: true } }).catch(function () {}); }, 30000);
+    if (location.hash !== '#m=' + id) history.replaceState(null, '', '#m=' + id);
+    draw(); if (!isNew) window.scrollTo(0, 0);
+  }
+  function endEdit(quiet) { if (!S.edit) return; var id = S.edit.id; S.edit = null; clearInterval(S.hb); api('lock', { method: 'POST', body: { id: id, on: false } }).catch(function () {}); if (!quiet) draw(); }
+  function viewEdit() {
+    var d = S.edit.d;
+    var out = '<div class="t-top"><button class="t-back" type="button" data-act="cancelEdit">' + ic('back') + L('Cancel', 'Avbryt') + '</button></div><div class="t-title"><h1>' + (S.edit.isNew ? L('New meeting', 'Nytt møte') : L('Edit meeting', 'Rediger møte')) + '</h1><p>' + L('Others see that you are writing.', 'De andre ser at du skriver.') + '</p></div>';
+    out += '<form class="t-form" data-form="meeting">' +
+      '<label class="t-lbl">' + L('Title', 'Tittel') + '<input name="title" required maxlength="120" value="' + esc(d.title) + '"></label>' +
+      '<label class="t-lbl">' + L('Date', 'Dato') + '<input name="date" type="date" required value="' + esc(d.date) + '"></label>' +
+      '<div class="t-row2"><label class="t-lbl">' + L('From', 'Fra') + '<input name="from" type="time" value="' + esc(d.from) + '"></label><label class="t-lbl">' + L('To', 'Til') + '<input name="to" type="time" value="' + esc(d.to) + '"></label></div>' +
+      '<div class="t-lbl">' + L('Attending', 'Til stede') + '<div class="t-pick">' + S.members.map(function (m) { return '<label><input type="checkbox" name="att" value="' + esc(m.email) + '"' + ((d.att || []).indexOf(m.email) >= 0 ? ' checked' : '') + '>' + esc(nameOf(m.email)) + '</label>'; }).join('') + '</div></div>' +
+      '<label class="t-lbl">' + L('Guests – not in the team (one per line)', 'Gjester – ikke i teamet (én per linje)') + '<textarea name="guests" rows="2">' + esc(d.guests) + '</textarea></label>' +
+      '<label class="t-lbl">' + L('Agenda (one point per line)', 'Agenda (ett punkt per linje)') + '<textarea name="agenda">' + esc(d.agenda) + '</textarea></label>' +
+      '<label class="t-lbl">' + L('Decisions (one per line)', 'Vedtak (ett per linje)') + '<textarea name="decisions">' + esc(d.decisions) + '</textarea></label>' +
+      '<label class="t-lbl">' + L('Notes', 'Notater') + '<textarea name="notes">' + esc(d.notes) + '</textarea></label>' +
+      '<p class="t-err" id="err"></p><button class="t-btn wide" type="submit">' + L('Save', 'Lagre') + '</button>' +
+      (S.edit.isNew ? '' : '<button class="t-btn danger wide" type="button" data-act="delMeeting">' + L('Delete meeting', 'Slett møtet') + '</button>') + '</form>' +
+      '<p class="t-small">' + L('Actions are added on the meeting page after saving.', 'Oppgaver legges til på møtesiden når du har lagret.') + '</p>';
+    return out;
+  }
+  async function onMeeting(f) {
+    var d = { title: f.title.value.trim(), date: f.date.value, from: f.from.value, to: f.to.value, att: [].filter.call(f.querySelectorAll('input[name=att]'), function (x) { return x.checked; }).map(function (x) { return x.value; }), guests: f.guests.value, agenda: f.agenda.value, decisions: f.decisions.value, notes: f.notes.value };
+    if (!d.title || !d.date) return setErr(L('A title and a date are needed.', 'Tittel og dato trengs.'));
+    busy(f, true);
+    var id = S.edit.id, ok = await putRec('meeting', id, d, L('Meeting: ', 'Møte: ') + d.title);
+    if (!ok) { busy(f, false); return; }
+    endEdit(true); location.hash = '#m=' + id; draw(); toast(L('Saved', 'Lagret'));
+  }
+
+  function viewActions() {
+    var f = S.afilter || 'mine', all = actions();
+    var xs = all.filter(function (a) { return f === 'done' ? a.d.done : !a.d.done && (f === 'all' || a.d.owner === S.me.email); }).sort(f === 'done' ? function (a, b) { return (b.d.doneAt || 0) - (a.d.doneAt || 0); } : byDue);
+    var out = head(L('Actions', 'Oppgaver'), L(all.filter(function (a) { return !a.d.done; }).length + ' open in the team', all.filter(function (a) { return !a.d.done; }).length + ' åpne i teamet'));
+    out += '<div class="t-pick t-noprint" role="group">' + [['mine', L('Mine', 'Mine')], ['all', L('Everyone', 'Alle')], ['done', L('Done', 'Ferdige')]].map(function (o) { return '<label><input type="radio" name="af" data-filter="' + o[0] + '"' + (f === o[0] ? ' checked' : '') + '>' + o[1] + '</label>'; }).join('') + '</div><p></p>';
+    if (rank() >= 1) out += '<button class="t-btn wide" type="button" data-act="newAction">' + ic('plus') + L('New action', 'Ny oppgave') + '</button><p></p>';
+    out += xs.length ? actionList(xs, true) : '<p class="t-empty">' + L('Nothing here.', 'Ingenting her.') + '</p>';
+    return out;
+  }
+  /* an action can point at a document line (JP 23:46): it closes by itself when that document is approved */
+  function docLines() { if (docLines.g === S.docGen && docLines.c) return docLines.c; var t = docRO(), out = []; docLines.g = S.docGen; docLines.c = out; (t.dctl || []).forEach(function (p) { (p.lines || []).forEach(function (l) { out.push({ v: p.id + '|' + l.id, p: p, l: l }); }); }); return out; }
+  function docOf(v) { if (!v) return null; return docLines().filter(function (x) { return x.v === v; })[0] || null; }
+  var DONE_ST = { ok: 1, cmt: 1, na: 1 };
+  function docLabel(x) { return x.p.name + ' · ' + x.l.code + ' ' + (x.l.name || x.l.type || x.l.sys || ''); }
+  function docSelect(cur) {
+    var L0 = docLines().filter(function (x) { return x.v === cur || !DONE_ST[x.l.st]; }); if (!L0.length && !cur) return '';
+    return '<label class="t-lbl">' + L('Document (closes when approved)', 'Dokument (lukkes når godkjent)') + '<select name="doc"><option value="">—</option>' + L0.slice(0, 500).map(function (x) { return '<option value="' + esc(x.v) + '"' + (x.v === cur ? ' selected' : '') + '>' + esc(docLabel(x)) + '</option>'; }).join('') + '</select></label>';
+  }
+  async function autoDone() {
+    if (rank() < 1) return;
+    var acts = actions().filter(function (a) { return a.d.doc && !a.d.done; }); if (!acts.length) return;
+    for (var i = 0; i < acts.length; i++) { var x = docOf(acts[i].d.doc); if (x && DONE_ST[x.l.st]) await putRec('action', acts[i].id, Object.assign({}, acts[i].d, { done: true, doneAt: Date.now(), auto: 1 }), L('Action done – document approved: ', 'Oppgave ferdig – dokument godkjent: ') + acts[i].d.text); }
+  }
+  function actionSheet(id, meeting) {
+    var a = id ? S.recs[id].d : { text: '', owner: S.me.email, due: '', done: false, meeting: meeting || '' };
+    var ms = meetings();
+    openSheet('<h2>' + (id ? L('Action', 'Oppgave') : L('New action', 'Ny oppgave')) + '</h2><form class="t-form" data-form="action" data-id="' + (id || '') + '">' +
+      '<label class="t-lbl">' + L('What needs doing', 'Hva skal gjøres') + '<input name="text" required maxlength="300" value="' + esc(a.text) + '"></label>' +
+      '<label class="t-lbl">' + L('Who', 'Hvem') + '<select name="owner"><option value="">—</option>' + S.members.map(function (m) { return '<option value="' + esc(m.email) + '"' + (a.owner === m.email ? ' selected' : '') + '>' + esc(nameOf(m.email)) + '</option>'; }).join('') + '</select></label>' +
+      '<label class="t-lbl">' + L('Due', 'Frist') + '<input name="due" type="date" value="' + esc(a.due) + '"></label>' +
+      docSelect(a.doc) +
+      '<label class="t-lbl">' + L('From the meeting', 'Fra møtet') + '<select name="meeting"><option value="">—</option>' + ms.map(function (m) { return '<option value="' + m.id + '"' + (a.meeting === m.id ? ' selected' : '') + '>' + esc(m.d.title + ' · ' + fmtDate(m.d.date)) + '</option>'; }).join('') + '</select></label>' +
+      '<p class="t-err"></p><div class="t-btns"><button class="t-btn ghost" type="button" data-act="close">' + L('Cancel', 'Avbryt') + '</button><button class="t-btn" type="submit">' + L('Save', 'Lagre') + '</button></div>' +
+      (id ? '<button class="t-btn danger wide" type="button" data-act="delAction" data-id="' + id + '">' + L('Delete', 'Slett') + '</button>' : '') + '</form>');
+  }
+  async function onAction(f) {
+    var id = f.dataset.id || rid(), cur = S.recs[id] && S.recs[id].d;
+    var d = Object.assign({}, cur || { done: false }, { text: f.text.value.trim(), owner: f.owner.value, due: f.due.value, meeting: f.meeting.value, doc: f.doc ? f.doc.value : (cur && cur.doc) || '' });
+    if (!d.text) return;
+    busy(f, true);
+    if (await putRec('action', id, d, L('Action: ', 'Oppgave: ') + d.text)) { closeSheet(); draw(); } else busy(f, false);
+  }
+  async function tick(id, on) {
+    var a = S.recs[id]; if (!a || !a.d) return;
+    var d = Object.assign({}, a.d, { done: on, doneAt: on ? Date.now() : 0 });
+    if (await putRec('action', id, d, (on ? L('Done: ', 'Ferdig: ') : L('Opened again: ', 'Åpnet igjen: ')) + d.text)) draw(); else draw();
+  }
+
+  /* ---------- the team: members, invites, requests, the change log ---------- */
+  /* The team's people now live in Settings → The team (JP 2026-11-26 09:50: "can Team be moved to the settings"): the members for
+     everyone; for admins also inviting, open invites, the team's settings, access and this week's hours. Who waits to join is under Requests. */
+  function membersHtml() {
+    var adm = rank() >= 3, out = '';
+    if (adm) out += '<button class="t-btn wide t-inv" type="button" data-act="invite">' + ic('plus') + L('Invite someone', 'Inviter noen') + '</button><p class="t-small">' + L('One link per person. It works once and runs out.', 'Én lenke per person. Den virker én gang og går ut.') + '</p>';
+    if (adm && S.requests.length) out += '<button class="t-card acc t-link t-rqlink" type="button" data-act="settab" data-settab="req"><b>' + L(S.requests.length + ' waiting to join', S.requests.length + ' venter på å bli med') + '</b><span class="t-small">' + L('See Requests', 'Se Forespørsler') + '</span></button>';
+    out += '<p class="t-h">' + L('Members', 'Medlemmer') + ' <span class="t-small tnum">' + S.members.length + '</span></p><ul class="t-list">' + S.members.slice().sort(function (a, b) { return ROLES.indexOf(b.role) - ROLES.indexOf(a.role) || a.name.localeCompare(b.name); }).map(function (m) {
+      var inner = '<span class="grow"><span>' + esc(m.email === S.me.email ? m.name + ' (' + L('you', 'deg') + ')' : m.name) + '</span><small>' + esc(adm ? m.email + ' · ' : '') + esc(L('Used: ', 'Brukt: ') + ago(m.seen)) + '</small></span><span class="t-chip' + (m.role === 'admin' ? ' acc' : '') + '">' + roleName(m.role) + '</span>';
+      return '<li>' + (adm && m.email !== S.me.email ? '<button class="t-row" type="button" data-act="member" data-email="' + esc(m.email) + '">' + inner + '</button>' : inner) + '</li>';
+    }).join('') + '</ul>';
+    if (adm) out += '<p class="t-small">' + L('Tap a person to change their role or remove them. Removing gives the team a new key at once.', 'Trykk på en person for å endre rolle eller fjerne dem. Når noen fjernes, får teamet en ny nøkkel med en gang.') + '</p>';
+    if (adm && S.invites.length) out += '<p class="t-h">' + L('Open invites', 'Åpne invitasjoner') + '</p><ul class="t-list">' + S.invites.map(function (v) { return '<li><span class="grow"><span>' + esc(v.label || roleName(v.role)) + '</span><small>' + esc(L('Runs out ', 'Går ut ') + fmtTime(v.exp)) + '</small></span><button class="t-btn ghost sm" type="button" data-act="cancelInvite" data-id="' + v.id + '">' + L('Cancel', 'Avbryt') + '</button></li>'; }).join('') + '</ul>';
+    return out;
+  }
+  /* Settings → The team (admins: the team's own settings), Members (everyone; admins also invite, change roles and see this week's hours)
+     and Roles (admins: who may do what) – JP 2026-11-26 09:50–09:53 */
+  function teamTabHtml(tab) {
+    if (tab === 'members') return membersHtml() + (rank() >= 3 ? clockTeamCard() : '');
+    if (rank() < 3) return '';
+    if (tab === 'roles') { S.accOpen = true; return accessCard(); }
+    return '<div class="t-setrow"><span><b>' + L('Team name', 'Navn på teamet') + '</b><small>' + esc(S.me.team.name) + '</small></span><button class="t-btn ghost sm" type="button" data-act="renameTeam">' + L('Change', 'Endre') + '</button></div>' +
+        palAdmin() + dtabsAdmin() + flowAdmin() + clockAdmin() + lockAdmin() +
+        (S.me.isOwner ? '<p class="t-h">' + L('From /cmd', 'Fra /cmd') + '</p><div class="t-setrow"><span><b>' + L('Import from /cmd', 'Importer fra /cmd') + '</b><small>' + L('A project or all your lists, sent from /cmd (Work → Documentation → Send to Team)', 'Et prosjekt eller alle listene dine, sendt fra /cmd (Jobb → Dokumentasjon → Send til Team)') + '</small></span><button class="t-btn ghost sm" type="button" id="dcImport" data-act="dcImportPick">' + L('Choose file', 'Velg fil') + '</button><input type="file" accept=".json,application/json" data-dcimport hidden></div>' : '') +
+        '<p class="t-h">' + L('Backup', 'Sikkerhetskopi') + '</p><div class="t-setrow"><span><b>' + L('Backup of the team', 'Sikkerhetskopi av teamet') + '</b><small>' + L('A copy of everything in the team, encrypted', 'En kopi av alt i teamet, kryptert') + '</small></span><button class="t-btn ghost sm" type="button" data-act="backup">' + L('Open', 'Åpne') + '</button></div>';
+  }
+  /* a change while Settings → The team is open (a role, an invite, access ticks) shows there at once, in the same place */
+  function refreshSet() {
+    var sb = document.querySelector('.t-sheet-set .t-setbody'); if (!sb || !/^(team|members|roles)$/.test(S.setShown || '') || selOpen()) return;
+    var ae = document.activeElement; if (ae && sb.contains(ae) && (ae.tagName === 'TEXTAREA' || (ae.tagName === 'INPUT' && !/^(checkbox|radio)$/.test(ae.type)))) return;   /* not while typing in it – a focused dropdown or tick box is fine */
+    var h = teamTabHtml(S.setShown); if (sb.__h === h) return;
+    var top = sb.scrollTop; sb.innerHTML = h; sb.__h = h; sb.scrollTop = top;
+  }
+  /* ---------- Settings → Requests: everyone waiting to join, from every team where you are admin (JP 2026-11-26 00:00–00:04) ----------
+     Like Account it is the same in every team. Approving gives the new person that team's key, so that team's keys must be on this
+     device: the team you are in has them; another team uses what this device kept for it, else asks for its passcode in the row. */
+  var RQ = { teams: [], at: 0, ask: {} };
+  function rqCount() { return RQ.teams.reduce(function (n, t) { return n + t.requests.length; }, 0); }
+  function rqAdmin() { return (S.teams || []).some(function (t) { return t.role === 'admin'; }) || rank() >= 3; }
+  async function loadRq() {
+    if (!rqAdmin()) { RQ.teams = []; rqBadge(); return; }
+    try { RQ.teams = (await api('requests')).teams || []; RQ.at = Date.now(); } catch (e) {}
+    rqBadge();
+  }
+  function rqBadge() {
+    var n = rqCount();
+    [].forEach.call(document.querySelectorAll('[data-act=settings], [data-settab=req]'), function (b) {
+      var d = b.querySelector('.t-rqn'); if (!n) { if (d) d.remove(); return; }
+      if (!d) { d = document.createElement('span'); d.className = 't-rqn tnum'; b.appendChild(d); } d.textContent = n;
+      if (b.dataset.act === 'settings') b.setAttribute('aria-label', L('Settings – ' + n + ' waiting to join', 'Innstillinger – ' + n + ' venter på å bli med'));
+    });
+  }
+  function tName(id) { var t = (S.teams || []).filter(function (x) { return x.id === id; })[0]; return (t && t.name) || 'Team'; }
+  function knT(tid, k) { return tid === 'team' ? k : 't/' + tid + '/' + k; }
+  function kgetT(tid, k) { return kop('readonly', function (st) { return st.get(knT(tid, k)); }); }
+  function ksetT(tid, k, v) { return kop('readwrite', function (st) { st.put(v, knT(tid, k)); }); }
+  function idleOverT(tid) { var m = 0, a = 0; try { m = +localStorage.getItem('team.idle.' + tid) || 0; a = +localStorage.getItem('team.act.' + tid) || 0; } catch (e) {} return m > 0 && a > 0 && Date.now() - a > m * 60000; }
+  /* that team's keys on this device – or, with its passcode, opened and kept like an unlock there would */
+  async function rqKeys(t, pass) {
+    if (t.id === S.tid && S.keys[t.epoch]) return S.keys;
+    var priv = null;
+    if (pass) {
+      priv = await openPriv(t.priv, pass, false);
+      await ksetT(t.id, 'email', S.me.email); await ksetT(t.id, 'priv', priv);
+      try { localStorage.setItem('team.act.' + t.id, String(Date.now())); } catch (x) {}
+    } else {
+      if (idleOverT(t.id)) return null;
+      var em = await kgetT(t.id, 'email').catch(function () { return null; }); if (em !== S.me.email) return null;
+      priv = await kgetT(t.id, 'priv').catch(function () { return null; }); if (!priv) return null;
+    }
+    var out = {};
+    for (var e in (t.keys || {})) {
+      var k = await kgetT(t.id, 'tk:' + e).catch(function () { return null; });
+      if (!k) { try { k = await unwrapTeam(t.keys[e], priv, e); await ksetT(t.id, 'tk:' + e, k); } catch (x) { continue; } }
+      out[e] = k;
+    }
+    return out[t.epoch] ? out : null;
+  }
+  function rqBody() {
+    if (!RQ.at) return '<p class="t-small" id="rqWait">' + L('Looking in your teams …', 'Ser i teamene dine …') + '</p>';
+    var ts = RQ.teams.filter(function (t) { return t.requests.length; });
+    if (!ts.length) return '<p class="t-small t-rqnone">' + L('Nobody is waiting to join any of your teams.', 'Ingen venter på å bli med i noen av teamene dine.') + '</p>';
+    return '<p class="t-small">' + L('Everyone waiting to join the teams where you are admin. Ask them to read their check code to you before you approve.', 'Alle som venter på å bli med i teamene der du er admin. Be dem lese opp kontrollkoden sin før du godkjenner.') + '</p>' +
+      ts.map(function (t) {
+        return '<p class="t-h">' + esc(tName(t.id)) + (t.id === S.tid ? ' <span class="t-small">' + L('You are here', 'Du er her') + '</span>' : '') + '</p>' + t.requests.map(function (q) {
+          var key = t.id + '|' + q.email, ask = RQ.ask[key];
+          return '<div class="t-card acc t-rq" data-rq="' + esc(key) + '"><h2>' + esc(q.name) + '</h2><p class="t-small">' + esc(q.email) + ' · ' + esc(fmtTime(q.at)) + '</p>' +
+            '<p class="t-small">' + L('Check code:', 'Kontrollkode:') + ' <span class="t-code" data-rqcode="' + esc(key) + '">…</span></p>' +
+            '<label class="t-lbl">' + L('Role', 'Rolle') + '<select data-rqrole>' + ROLES.map(function (r) { return '<option value="' + r + '"' + ((q.role || 'edit') === r ? ' selected' : '') + '>' + roleName(r) + '</option>'; }).join('') + '</select></label>' +
+            (ask ? '<div class="t-rqpass"><p><b>' + esc(L(tName(t.id) + ' is locked on this device', tName(t.id) + ' er låst på denne enheten')) + '</b><br>' + esc(L('Type the passcode you chose when you made or joined ' + tName(t.id) + ' (not the code from the e-mail), then Unlock and approve.', 'Skriv koden du valgte da du lagde eller ble med i ' + tName(t.id) + ' (ikke koden fra e-posten), og trykk Lås opp og godkjenn.')) + '</p>' +
+              '<label class="t-lbl">' + esc(L('Your passcode for ' + tName(t.id), 'Koden din for ' + tName(t.id))) + '<input name="rqpass" type="password" autocomplete="current-password" data-rqenter></label></div>' : '') +
+            '<p class="t-err"></p><div class="t-btns"><button class="t-btn ghost" type="button" data-act="rqno" data-tid="' + esc(t.id) + '" data-email="' + esc(q.email) + '">' + L('Decline', 'Avslå') + '</button><button class="t-btn" type="button" data-act="rqok" data-tid="' + esc(t.id) + '" data-email="' + esc(q.email) + '">' + (ask ? L('Unlock and approve', 'Lås opp og godkjenn') : L('Approve', 'Godkjenn')) + '</button></div></div>';
+        }).join('');
+      }).join('');
+  }
+  async function rqCodes() {
+    for (var i = 0; i < RQ.teams.length; i++) for (var j = 0; j < RQ.teams[i].requests.length; j++) {
+      var t = RQ.teams[i], q = t.requests[j], el = document.querySelector('[data-rqcode="' + CSS.escape(t.id + '|' + q.email) + '"]');
+      if (el) el.textContent = await checkCode(q.pub);
+    }
+  }
+  function rqFind(tid, email) { var t = RQ.teams.filter(function (x) { return x.id === tid; })[0]; return { t: t, q: t && t.requests.filter(function (x) { return x.email === email; })[0] }; }
+  async function rqAfter(tid) {
+    await loadRq();
+    if (tid === S.tid) { try { await loadMembers(); } catch (x) {} }
+    if ((S.sheet && S.sheet.querySelector && S.sheet.querySelector('.t-settabs')) && S.setTab === 'req') settingsSheet();
+    draw();
+  }
+  async function rqApprove(btn) {
+    var tid = btn.dataset.tid, email = btn.dataset.email, f = rqFind(tid, email), row = btn.closest('.t-rq'); if (!f.q || !row) return;
+    var pin = row.querySelector('input[name=rqpass]'), err = row.querySelector('.t-err'), pass = pin ? pin.value : '';
+    btn.disabled = true; if (err) err.textContent = '';
+    var ks = null;
+    try { ks = await rqKeys(f.t, pass); }
+    catch (e) { btn.disabled = false; if (err) err.textContent = L('Wrong passcode.', 'Feil kode.'); return; }
+    if (!ks) {
+      btn.disabled = false;
+      if (!pin) { RQ.ask[tid + '|' + email] = 1; settingsSheet(); var p2 = document.querySelector('[data-rq="' + CSS.escape(tid + '|' + email) + '"] input[name=rqpass]'); if (p2) { p2.scrollIntoView({ block: 'center' }); p2.focus(); } }   /* JP 2026-11-26 14:10: it asked, but it wasn't clear where */
+      else if (err) err.textContent = L('Your key for that team is missing. Ask another admin.', 'Nøkkelen din til det teamet mangler. Spør en annen admin.');
+      return;
+    }
+    try {
+      var role = (row.querySelector('select[data-rqrole]') || {}).value || 'edit', keys = {};
+      for (var e in ks) keys[e] = await wrapFor(f.q.pub, ks[e], e);
+      await api('approve', { method: 'POST', body: { email: email, role: role, keys: keys }, tid: tid });
+      delete RQ.ask[tid + '|' + email];
+      toast(L(f.q.name + ' is in ' + tName(tid), f.q.name + ' er med i ' + tName(tid)));
+      await rqAfter(tid);
+    } catch (e) { btn.disabled = false; if (err) err.textContent = failMsg(e); }
+  }
+  async function rqDecline(btn) {
+    var tid = btn.dataset.tid, email = btn.dataset.email, f = rqFind(tid, email); if (!f.q) return;
+    if (!(await sure(L('Decline ' + f.q.name + '\'s request to join ' + tName(tid) + '?', 'Avslå forespørselen fra ' + f.q.name + ' om å bli med i ' + tName(tid) + '?')))) return;
+    try { await api('decline', { method: 'POST', body: { email: email }, tid: tid }); toast(L('Declined', 'Avslått')); await rqAfter(tid); }
+    catch (e) { toast(failMsg(e)); }
+  }
+  function logHtml(n) {
+    if (!S.log.length) return '<p class="t-empty">' + L('Nothing yet.', 'Ingenting ennå.') + '</p>';
+    var A = { access: L('changed who may do what', 'endret hvem som kan gjøre hva'), 'log-reset': L('emptied the log', 'tømte loggen'), 'upload-removed': L('removed uploaded files', 'fjernet opplastede filer'), upload: L('sent a file on an upload link', 'sendte en fil med en opplastingslenke'), uplink: L('made an upload link', 'lagde en opplastingslenke'), 'uplink-off': L('switched off an upload link', 'slo av en opplastingslenke'), setup: L('set up the team', 'satte opp teamet'), invite: L('made an invite', 'lagde en invitasjon'), request: L('asked to join', 'ba om å bli med'), approve: L('approved', 'godkjente'), decline: L('declined', 'avslo'), role: L('changed the role of', 'endret rollen til'), remove: L('removed', 'fjernet'), new: L('added', 'la til'), edit: L('changed', 'endret'), del: L('deleted', 'slettet'), restore: L('brought back', 'hentet tilbake'), rename: L('renamed the team to', 'ga teamet navnet') };
+    return '<ul class="t-list t-log">' + (n ? S.log.slice(0, n) : S.log).map(function (l) {
+      var what = l.sum || (l.k ? ({ meeting: L('a meeting', 'et møte'), action: L('an action', 'en oppgave') })[l.k] || '' : '');
+      if (l.a === 'rename') return '<li><span class="grow"><span>' + esc(nameOf(l.by) + ' ' + A.rename + ' «' + (l.name || '') + '»') + '</span><small>' + esc(fmtTime(l.t)) + '</small></span></li>';
+      var who = l.who ? ' ' + (l.who === S.me.email ? nameOf(l.who) : l.name || nameOf(l.who)) + (l.role ? ' (' + roleName(l.role) + ')' : '') : (l.a === 'role' || l.a === 'invite') && l.role ? ' (' + roleName(l.role) + ')' : '';
+      return '<li><span class="grow"><span>' + esc(nameOf(l.by) + ' ' + (A[l.a] || l.a) + who + (what ? ' – ' + what : '')) + '</span><small>' + esc(fmtTime(l.t)) + '</small></span></li>';
+    }).join('') + '</ul>' + (n ? '' : '<p class="t-small">' + L('Nobody can change a line in the log. An admin can empty it – that is written down too.', 'Ingen kan endre en linje i loggen. En admin kan tømme den – det blir også skrevet ned.') + '</p>' +
+      (rank() >= 3 ? '<button class="t-btn sm ghost t-danger" type="button" data-act="logreset">' + L('Empty the log', 'Tøm loggen') + '</button>' : ''));
+  }
+  async function loadLog() {
+    var j = await api('log?n=100');
+    for (var i = 0; i < j.log.length; i++) { var l = j.log[i]; if (l.s) { var x = await unseal(l.s, 'log', l.s.e); l.sum = x ? x.t : ''; } }
+    S.log = j.log;
+  }
+  function inviteSheet() {
+    openSheet('<h2>' + L('Invite someone', 'Inviter noen') + '</h2><form class="t-form" data-form="invite">' +
+      '<label class="t-lbl">' + L('Who is it for (only you see this)', 'Hvem er den til (bare du ser dette)') + '<input name="label" maxlength="60" placeholder="' + esc(L('e.g. Kari', 'f.eks. Kari')) + '"></label>' +
+      '<label class="t-lbl">' + L('Role', 'Rolle') + '<select name="role">' + ['read', 'edit', 'approve'].map(function (r) { return '<option value="' + r + '"' + (r === 'edit' ? ' selected' : '') + '>' + roleName(r) + '</option>'; }).join('') + '</select></label>' +
+      '<label class="t-lbl">' + L('The link runs out after', 'Lenken går ut etter') + '<select name="ttl"><option value="15m">' + L('15 minutes', '15 minutter') + '</option><option value="1d">' + L('1 day', '1 dag') + '</option><option value="7d">' + L('7 days', '7 dager') + '</option></select></label>' +
+      '<p class="t-err"></p><div class="t-btns"><button class="t-btn ghost" type="button" data-act="close">' + L('Cancel', 'Avbryt') + '</button><button class="t-btn" type="submit">' + L('Make the link', 'Lag lenken') + '</button></div></form>');
+  }
+  async function onInvite(f) {
+    busy(f, true);
+    try {
+      var j = await api('invites', { method: 'POST', body: { role: f.role.value, ttl: f.ttl.value, label: f.label.value.trim() } });
+      var link = location.origin + '/?join=' + j.code + (S.tid !== 'team' ? '&t=' + S.tid : '');
+      openSheet('<h2>' + L('Send this link', 'Send denne lenken') + '</h2><p class="t-small">' + L('For one person. It works once and runs out ', 'For én person. Den virker én gang og går ut ') + esc(fmtTime(j.exp)) + '. ' + L('They sign in with their email, and you approve them here.', 'De logger inn med e-posten sin, og du godkjenner dem her.') + '</p>' +
+        '<input readonly id="invLink" value="' + esc(link) + '" aria-label="' + esc(L('Invite link', 'Invitasjonslenke')) + '">' +
+        '<div class="t-btns">' + (navigator.share ? '<button class="t-btn" type="button" data-act="shareInvite">' + L('Share', 'Del') + '</button>' : '') + '<button class="t-btn ghost" type="button" data-act="copyInvite">' + L('Copy', 'Kopier') + '</button></div><button class="t-btn ghost wide" type="button" data-act="close">' + L('Done', 'Ferdig') + '</button>');
+      loadMembers().then(function () { if (!S.sheet) draw(); });
+    } catch (e) { busy(f, false); setErr(failMsg(e)); }
+  }
+  function memberSheet(email) {
+    var m = S.members.filter(function (x) { return x.email === email; })[0]; if (!m) return;
+    openSheet('<h2>' + esc(m.name) + '</h2><p class="t-small">' + esc(m.email) + '</p><form class="t-form" data-form="role" data-email="' + esc(email) + '">' +
+      '<label class="t-lbl">' + L('Role', 'Rolle') + '<select name="role">' + ROLES.map(function (r) { return '<option value="' + r + '"' + (m.role === r ? ' selected' : '') + '>' + roleName(r) + '</option>'; }).join('') + '</select></label>' +
+      '<p class="t-small">' + L('Can read: sees everything. Can edit: also writes meetings and actions. Can approve: also approves documents. Admin: also invites and removes people.', 'Kan lese: ser alt. Kan redigere: skriver også møter og oppgaver. Kan godkjenne: godkjenner også dokumenter. Admin: inviterer og fjerner også folk.') + '</p>' +
+      '<p class="t-err"></p><div class="t-btns"><button class="t-btn ghost" type="button" data-act="close">' + L('Cancel', 'Avbryt') + '</button><button class="t-btn" type="submit">' + L('Save', 'Lagre') + '</button></div>' +
+      '<button class="t-btn danger wide" type="button" data-act="remove" data-email="' + esc(email) + '">' + L('Remove from the team', 'Fjern fra teamet') + '</button></form>');
+  }
+  async function onRole(f) {
+    busy(f, true);
+    try { await api('role', { method: 'POST', body: { email: f.dataset.email, role: f.role.value } }); closeSheet(); await loadMembers(); draw(); toast(L('Saved', 'Lagret')); }
+    catch (e) { busy(f, false); setErr(e.status === 409 ? L('The team needs at least one admin, and the owner stays admin.', 'Teamet trenger minst én admin, og eieren forblir admin.') : failMsg(e)); }
+  }
+  async function removeMember(email, btn) {
+    var m = S.members.filter(function (x) { return x.email === email; })[0]; if (!m) return;
+    if (!(await sure(L('Remove ' + m.name + '? They lose access at once, and the team gets a new key.', 'Fjerne ' + m.name + '? De mister tilgangen med en gang, og teamet får en ny nøkkel.')))) return;
+    btn.disabled = true;
+    try {
+      var next = S.me.team.epoch + 1, nk = await C.generateKey(AES, true, ['encrypt', 'decrypt']), keys = {};
+      for (var i = 0; i < S.members.length; i++) if (S.members[i].email !== email) keys[S.members[i].email] = await wrapFor(S.members[i].pub, nk, next);
+      await api('remove', { method: 'POST', body: { email: email, rotate: { epoch: next, keys: keys } } });
+      await kset('tk:' + next, nk); S.keys[next] = nk; S.me = await api('me'); await loadKeys();
+      closeSheet(); await loadMembers(); draw(); toast(L(m.name + ' was removed', m.name + ' ble fjernet'));
+    } catch (e) { btn.disabled = false; setErr(e.status === 409 ? L('The owner cannot be removed, and the team needs an admin.', 'Eieren kan ikke fjernes, og teamet trenger en admin.') : failMsg(e)); }
+  }
+
+  /* Settings: three tabs – You, The team (admins), Account – one thing per row, so it is calm (JP 2026-11-23 "clean the settings") */
+  /* the owner: how often the e-mail code is asked – one length for all of work.jplundberg.com (and the account's other logins),
+     set in Cloudflare by the Worker (/api/cflogin) – JP 2026-11-25 22:01 */
+  /* a Cloudflare length in words ("730h" → "30 days") – JP 2026-11-26: "Blandet (730h / 24h)" was technical */
+  function hLen(v, nb) { var h = parseInt(v, 10) || 0; if (/m$/.test(v)) return nb ? h + ' min' : h + ' min'; if (h >= 24) { var d = Math.round(h / 24); return d === 1 ? (nb ? '1 dag' : '1 day') : d + (nb ? ' dager' : ' days'); } return h === 1 ? (nb ? '1 time' : '1 hour') : h + (nb ? ' timer' : ' hours'); }
+  var ACCLEN = [['1h', '1 hour', '1 time'], ['8h', '8 hours', '8 timer'], ['24h', '1 day', '1 dag'], ['72h', '3 days', '3 dager'], ['168h', '1 week', '1 uke'], ['336h', '2 weeks', '2 uker'], ['720h', '30 days', '30 dager']];
+  async function fillAccess() {
+    var box = document.getElementById('accessBox'); if (!box) return;
+    /* the last answer is shown at once and Cloudflare's own is put in when it comes (JP 2026-11-29: it took 1.5–2 s) – only the lengths are kept */
+    var KEY = 'team.cflogin', old = null; try { old = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) {}
+    if (old && old.app) accessDraw(box, old); else box.innerHTML = '<p class="t-small">' + L('Reading the e-mail login …', 'Leser e-postinnloggingen …') + '</p>';
+    var r = null; try { r = await api('cflogin'); } catch (e) { r = { error: (e && e.message) || 'error' }; }
+    box = document.getElementById('accessBox'); if (!box) return;
+    if (r && r.app && !r.error) { try { localStorage.setItem(KEY, JSON.stringify({ app: r.app, org: r.org, pol: !!r.pol })); } catch (e) {} }
+    if (old && old.app && (!r || r.error)) return;   /* no answer this time: the last one stays */
+    if (old && r && old.app === r.app && old.org === r.org && !!old.pol === !!r.pol) return;   /* the same: nothing moves */
+    var sel = box.querySelector('[data-acclen]'); if (sel && document.activeElement === sel) return;   /* never under your finger */
+    accessDraw(box, r);
+  }
+  function accessDraw(box, r) {
+    var head = '<p class="t-h">' + L('E-mail login', 'E-postinnlogging') + '</p>';
+    if (r && r.set === false) { box.innerHTML = head + '<p class="t-small">' + L('Not set up yet: add the secrets CF_API_TOKEN and CF_ACCOUNT_ID to the Team Worker in Cloudflare (Settings → Variables and secrets).', 'Ikke satt opp ennå: legg til hemmelighetene CF_API_TOKEN og CF_ACCOUNT_ID på Team-workeren i Cloudflare (Settings → Variables and secrets).') + '</p>'; return; }
+    if (!r || r.error) { box.innerHTML = head + '<p class="t-small t-err">' + esc(L('Cloudflare did not answer: ', 'Cloudflare svarte ikke: ') + ((r && r.error) || '')) + '</p>'; return; }
+    var cur = r.app === r.org ? r.app : '';
+    box.innerHTML = head + '<div class="t-setrow"><span><b>' + L('Ask for the e-mail code again after', 'Be om e-postkoden igjen etter') + '</b><small>' + L('For everyone on ' + location.host + ' – all teams – and every other login on the same Cloudflare account.', 'For alle på ' + location.host + ' – alle team – og alle andre innlogginger på samme Cloudflare-konto.') + (r.pol ? ' ' + L('A rule in Cloudflare has its own length and wins over this.', 'En regel i Cloudflare har sin egen lengde og går foran denne.') : '') + '</small></span>' +
+      '<select data-acclen aria-label="' + esc(L('Ask for the e-mail code again after', 'Be om e-postkoden igjen etter')) + '">' + (cur ? '' : '<option value="" selected>' + esc(L('Not the same: Team ' + hLen(r.app, 0) + ', Cloudflare ' + hLen(r.org, 0) + ' – pick one', 'Ulikt: Team ' + hLen(r.app, 1) + ', Cloudflare ' + hLen(r.org, 1) + ' – velg én')) + '</option>') + ACCLEN.map(function (o) { return '<option value="' + o[0] + '"' + (o[0] === cur ? ' selected' : '') + '>' + L(o[1], o[2]) + '</option>'; }).join('') + '</select></div>';
+  }
+  async function setAccess(d) {
+    if (!d) return; toast(L('Saving in Cloudflare …', 'Lagrer i Cloudflare …')); try { localStorage.removeItem('team.cflogin'); } catch (e) {}
+    try { var r = await api('cflogin', { method: 'PUT', body: { d: d } }); if (r && r.ok && r.org === false) toast(L('Saved for Team – Cloudflare kept its general login as it was', 'Lagret for Team – Cloudflare beholdt den generelle innloggingen som før')); else if (r && r.ok) toast(L('Saved – new logins follow it', 'Lagret – nye innlogginger følger den')); else throw new Error((r && r.error) || ''); }
+    catch (e) { toast(L('Not saved: ', 'Ikke lagret: ') + ((e && e.message) || '')); }
+    fillAccess();
+  }
+  function settingsSheet() {
+    var ob = document.querySelector('.t-sheet-set .t-setbody'), keepTop = ob && S.setShown === S.setTab ? ob.scrollTop : 0; S.setShown = S.setTab;
+    var adm = rank() >= 3, tabs = [['you', L('You', 'Deg')]].concat(adm ? [['team', L('The team', 'Teamet')]] : []).concat([['members', L('Members', 'Medlemmer')]]).concat(adm ? [['roles', L('Roles', 'Roller')]] : []).concat([['acct', L('Account', 'Konto')]]).concat(rqAdmin() ? [['req', L('Requests', 'Forespørsler')]] : []);
+    var tab = tabs.some(function (x) { return x[0] === S.setTab; }) ? S.setTab : 'you', nOn = ((function () { try { return localStorage.getItem('team.notify') === '1'; } catch (e) { return false; } })());
+    var body = tab === 'req' ? rqBody() : tab === 'you' ?
+      '<div class="t-set2">' +
+      '<label class="t-lbl">' + L('Appearance', 'Utseende') + '<select data-themepick>' + [['light', L('Light', 'Lys')], ['dark', L('Dark', 'Mørk')], ['auto', L('Like the device', 'Som enheten')]].map(function (o) { var cur = 'light'; try { cur = localStorage.getItem('team.theme') || 'light'; } catch (e) {} return '<option value="' + o[0] + '"' + (o[0] === cur ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select></label>' +
+      '<label class="t-lbl">' + L('Language', 'Språk') + '<select data-lang><option value="en"' + (nb ? '' : ' selected') + '>English</option><option value="nb"' + (nb ? ' selected' : '') + '>Norsk</option></select></label>' + '</div>' +
+      '<label class="t-switch"><span><b>' + L('Push when Team is closed', 'Push når Team er lukket') + '</b><small>' + L('Only that someone changed something in this team – never what was written. On this device.', 'Bare at noen endret noe i dette teamet – aldri hva som ble skrevet. På denne enheten.') + '</small></span><input type="checkbox" data-push' + (pushOn() ? ' checked' : '') + '></label>' +
+      '<label class="t-switch t-inline"><span><b>' + L('Notifications while Team is open', 'Varsler mens Team er åpent') + '</b><small>' + L('On this device', 'På denne enheten') + '</small></span><input type="checkbox" data-act="notify"' + (nOn ? ' checked' : '') + '></label>'
+      : tab === 'team' || tab === 'members' || tab === 'roles' ? teamTabHtml(tab)
+      : (S.me.isOwner ? '<div id="accessBox" class="t-accbox"></div>' : '') + '<p class="t-small">' + L('Signed in as ', 'Logget inn som ') + esc(S.me.email) + ' · ' + roleName(S.me.member.role) + '</p>' +
+        '<div class="t-btns t-setbtns"><button class="t-btn ghost sm" type="button" data-act="changePass">' + L('Change my passcode', 'Bytt koden min') + '</button><a class="t-btn ghost sm" href="/cdn-cgi/access/logout" data-act="signout">' + L('Sign out', 'Logg ut') + '</a><button class="t-btn ghost sm" type="button" data-act="forget">' + L('Forget Team on this device', 'Glem Team på denne enheten') + '</button></div>' +
+        (S.me.isOwner ? '<button class="t-btn ghost sm t-danger t-setdel" type="button" data-act="deleteTeam">' + L('Delete the team …', 'Slett teamet …') + '</button>' : '') +
+      '<p class="t-small t-setfoot">' + L('What you write here is encrypted on your device before it is saved. The server only sees names, emails, roles and times.', 'Det du skriver her, krypteres på enheten din før det lagres. Serveren ser bare navn, e-post, roller og tidspunkter.') + '</p>';
+    openSheet('<h2>' + L('Settings', 'Innstillinger') + '</h2>' +
+      '<div class="t-settabs" role="tablist">' + tabs.map(function (x) { return '<button type="button" role="tab" class="t-settab' + (x[0] === tab ? ' on' : '') + '" aria-selected="' + (x[0] === tab) + '" data-act="settab" data-settab="' + x[0] + '">' + x[1] + '</button>'; }).join('') + '</div>' +
+      '<div class="t-setbody">' + body + '</div>' +
+      '<button class="t-btn wide" type="button" data-act="close">' + L('Done', 'Ferdig') + '</button>', 'set');
+    var sb = document.querySelector('.t-sheet-set .t-setbody'); if (sb) sb.__h = /^(team|members|roles)$/.test(tab) ? body : '';
+    if (keepTop && sb) sb.scrollTop = keepTop;
+    if (tab === 'acct' && S.me.isOwner) fillAccess();
+    if (tab === 'req') { setTimeout(rqCodes, 0); if (!RQ.at || Date.now() - RQ.at > 15000) loadRq().then(function () { if ((S.sheet && S.sheet.querySelector && S.sheet.querySelector('.t-settabs')) && S.setTab === 'req') { var b = document.querySelector('.t-setbody'); if (b) { b.innerHTML = rqBody(); rqCodes(); } } }); }
+    rqBadge();
+    var onT = document.querySelector('.t-sheet-set .t-settab.on'); if (onT && onT.scrollIntoView) onT.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+  /* the team's name (admins) and deleting a team (only the owner, the name typed again – it can't be undone) */
+  function renameSheet() {
+    openSheet('<h2>' + L('Rename the team', 'Gi teamet nytt navn') + '</h2><form class="t-form" data-form="rename"><label class="t-lbl">' + L('Team name', 'Navn på teamet') + '<input name="name" required maxlength="60" value="' + esc(S.me.team.name) + '"></label>' +
+      '<p class="t-err"></p><div class="t-btns"><button class="t-btn ghost" type="button" data-act="close">' + L('Cancel', 'Avbryt') + '</button><button class="t-btn" type="submit">' + L('Save', 'Lagre') + '</button></div></form>');
+  }
+  async function onRename(f) {
+    busy(f, true);
+    try { await api('rename', { method: 'POST', body: { name: f.name.value.trim() } }); S.me = await api('me'); try { S.teams = (await api('teams')).teams || S.teams; } catch (x) {} closeSheet(); draw(); toast(L('Saved', 'Lagret')); }
+    catch (e) { busy(f, false); setErr(failMsg(e)); }
+  }
+  function deleteSheet() {
+    openSheet('<h2>' + L('Delete the team', 'Slett teamet') + '</h2><p>' + L('Everything in ', 'Alt i ') + '<b>' + esc(S.me.team.name) + '</b>' + L(' is deleted for everyone: meetings, actions, documents, members and the change log. This cannot be undone.', ' slettes for alle: møter, oppgaver, dokumenter, medlemmer og endringsloggen. Dette kan ikke angres.') + '</p>' +
+      '<form class="t-form" data-form="delTeam"><label class="t-lbl">' + L('Type the team name to confirm', 'Skriv navnet på teamet for å bekrefte') + '<input name="name" required autocomplete="off"></label>' +
+      '<p class="t-err"></p><div class="t-btns"><button class="t-btn ghost" type="button" data-act="close">' + L('Cancel', 'Avbryt') + '</button><button class="t-btn t-danger" type="submit">' + L('Delete for good', 'Slett for godt') + '</button></div></form>');
+  }
+  async function onDelTeam(f) {
+    if (f.name.value.trim() !== S.me.team.name) return setErr(L('The name does not match.', 'Navnet stemmer ikke.'));
+    if (!(await sure(L('Delete ' + S.me.team.name + ' for everyone? This cannot be undone.', 'Slette ' + S.me.team.name + ' for alle? Dette kan ikke angres.')))) return;
+    busy(f, true);
+    try { await api('teams/delete', { method: 'POST', body: { id: S.tid, confirm: f.name.value.trim() } }); await kclear().catch(function () {}); try { localStorage.removeItem('team.cur'); } catch (x) {} location.href = '/'; }
+    catch (e) { busy(f, false); setErr(failMsg(e)); }
+  }
+  /* a backup of the whole team (JP 23:46): everything you can read, locked with a passcode you choose (PBKDF2 + AES-GCM),
+     kept by you. Restoring brings back what is missing or deleted – it never overwrites what is there now. */
+  function backupSheet() {
+    openSheet('<h2>' + L('Backup of the team', 'Sikkerhetskopi av teamet') + '</h2><p class="t-small">' + L('A file with all meetings, actions and documents, locked with a passcode you choose. Keep the file and the passcode safe – nobody can open it without the passcode.', 'En fil med alle møter, oppgaver og dokumenter, låst med en kode du velger. Ta godt vare på filen og koden – ingen kan åpne den uten koden.') + '</p>' +
+      '<form class="t-form" data-form="backup">' + passFields() + '<p class="t-err"></p><button class="t-btn wide" type="submit">' + L('Download the backup', 'Last ned sikkerhetskopien') + '</button></form>' +
+      '<h2 style="margin-top:18px">' + L('Restore', 'Gjenopprett') + '</h2><form class="t-form" data-form="restore"><label class="t-lbl">' + L('Backup file', 'Sikkerhetskopi') + '<input name="file" type="file" accept=".teambackup,.json" required></label><label class="t-lbl">' + L('Its passcode', 'Koden til den') + '<input name="pass" type="password" autocomplete="off" required></label>' +
+      '<p class="t-small">' + L('Brings back what is missing or deleted. Nothing that is there now is overwritten.', 'Henter tilbake det som mangler eller er slettet. Ingenting som finnes nå blir overskrevet.') + '</p><p class="t-err"></p><button class="t-btn ghost wide" type="submit">' + L('Restore', 'Gjenopprett') + '</button></form>' +
+      '<button class="t-btn ghost wide" type="button" data-act="close">' + L('Close', 'Lukk') + '</button>');
+  }
+  async function onBackup(f) {
+    var err = checkPass(f); if (err) return setErr(err);
+    busy(f, true);
+    try {
+      var recs = []; for (var id in S.recs) { var r = S.recs[id]; if (r && !r.del && r.d) recs.push({ id: r.id, k: r.k, d: r.d, t: r.t, by: r.by }); }
+      var salt = rnd(16), iv = rnd(12), key = await passKey(f.pass.value, salt);
+      var ct = await C.encrypt({ name: 'AES-GCM', iv: iv }, key, TE.encode(JSON.stringify({ v: 1, team: S.me.team.name, at: Date.now(), recs: recs })));
+      var out = JSON.stringify({ kind: 'team-backup', v: 1, team: S.me.team.name, at: Date.now(), n: recs.length, salt: b64(salt), iv: b64(iv), ct: b64(ct) });
+      var nm = (S.me.team.name + ' ' + today()).replace(/[\\/:*?"<>|]+/g, '-') + '.teambackup', a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([out], { type: 'application/json' })); a.download = nm; document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+      busy(f, false); toast(L('Backup downloaded: ' + recs.length + ' items', 'Sikkerhetskopi lastet ned: ' + recs.length + ' elementer'));
+    } catch (e) { busy(f, false); setErr(failMsg(e)); }
+  }
+  async function onRestore(f) {
+    var file = f.file.files && f.file.files[0]; if (!file) return;
+    busy(f, true);
+    try {
+      var j = JSON.parse(await file.text()); if (j.kind !== 'team-backup') throw new Error('kind');
+      var data; try { var key = await passKey(f.pass.value, ub64(j.salt)); data = JSON.parse(TD.decode(await C.decrypt({ name: 'AES-GCM', iv: ub64(j.iv) }, key, ub64(j.ct)))); } catch (x) { busy(f, false); return setErr(L('Wrong passcode, or not a Team backup.', 'Feil kode, eller ikke en sikkerhetskopi fra Team.')); }
+      var back = 0;
+      for (var i = 0; i < data.recs.length; i++) { var r = data.recs[i], cur = S.recs[r.id]; if (cur && !cur.del) continue; if (await putRec(r.k, r.id, r.d)) back++; }
+      busy(f, false); closeSheet(); await pull(false).catch(function () {}); draw(); S.docGen++; window.dispatchEvent(new Event('tools:change'));
+      toast(back ? L(back + ' items brought back', back + ' elementer hentet tilbake') : L('Nothing was missing', 'Ingenting manglet'));
+    } catch (e) { busy(f, false); setErr(L('That file could not be read.', 'Den filen kunne ikke leses.')); }
+  }
+  function passSheet() {
+    openSheet('<h2>' + L('Change my passcode', 'Bytt koden min') + '</h2><form class="t-form" data-form="pass"><label class="t-lbl">' + L('Current passcode', 'Nåværende kode') + '<input name="old" type="password" autocomplete="current-password" required></label>' + passFields() +
+      '<p class="t-err"></p><div class="t-btns"><button class="t-btn ghost" type="button" data-act="close">' + L('Cancel', 'Avbryt') + '</button><button class="t-btn" type="submit">' + L('Save', 'Lagre') + '</button></div></form>');
+  }
+  async function onPass(f) {
+    var err = checkPass(f); if (err) return setErr(err);
+    busy(f, true);
+    try { var k = await openPriv(S.me.member.priv, f.old.value, true); var blob = await sealPriv(k, f.pass.value); await api('priv', { method: 'POST', body: { priv: blob } }); S.me.member.priv = blob; closeSheet(); toast(L('Passcode changed', 'Koden er byttet')); }
+    catch (e) { busy(f, false); setErr(e && e.status ? failMsg(e) : L('Wrong passcode.', 'Feil kode.')); }
+  }
+
+  /* ---------- Documents: the same Document control and Document requirements as /cmd (copied to /dc/ by _team/build.py),
+     running on Team's encrypted storage. A project is one record (dcp) plus one record per line (dcl), so two people can work
+     on the same project at once; each line is saved on its own (the newest change of a line wins). ---------- */
+  var DK = { dcp: 1, dcl: 1, dct: 1, dcr: 1 };
+  S.dtab = 'doc'; S.docBase = {}; S.docGen = 0;
+  function viewDocs() {
+    if (/^#d[rc]=/.test(location.hash)) S.dtab = 'doc'; else if (/^#files/.test(location.hash)) S.dtab = 'files';
+    var DT = dtabsOn(); if (DT.length && !DT.some(function (t) { return t[0] === S.dtab; })) S.dtab = DT[0][0];
+    var out = '<div class="t-dhead">' + head(L('Documentation', 'Dokumentasjon'), L('Documentation for each project – requirements, document plan, delivery, comparison and final check. The same tools as in /cmd.', 'Dokumentasjon per prosjekt – krav, dokumentplan, levering, sammenligning og sluttkontroll. De samme verktøyene som i /cmd.'));
+    out += '<div class="t-pick t-noprint" role="group">' + DT.map(function (t) { return [t[0], L(t[1], t[2])]; }).map(function (o) { return '<label><input type="radio" name="dtab" data-dtab="' + o[0] + '"' + (S.dtab === o[0] ? ' checked' : '') + '>' + o[1] + '</label>'; }).join('') + '</div><p></p>';
+    /* Import from /cmd lives in Settings → Backup, for the owner only (review 19) */
+    out += '</div>';
+    out += '<div class="dc-host"><section class="card kit-card kit-wide dc-card" id="wkDocCtl"' + (S.dtab === 'doc' ? '' : ' hidden') + '><p class="t-empty">' + L('Loading …', 'Laster …') + '</p></section>' +
+      '<section class="card kit-card kit-wide dc-card dc-gone" id="wkDocReq"' + (S.dtab === 'doc' ? '' : ' hidden') + '></section></div>' +
+      '<section id="tFiles"' + (S.dtab === 'files' ? '' : ' hidden') + '>' + filesHtml() + '</section>' +
+      '<section id="tInsp"' + (S.dtab === 'insp' ? '' : ' hidden') + '>' + (inspections().length ? '<ul class="t-list">' + inspections().map(function (r) { return '<li><a class="t-row" href="#in=' + r.id + '"><span class="grow"><span>' + esc(r.d.name) + '</span><small>' + esc([r.d.no, r.d.date ? fmtDate(r.d.date) : '', r.d.address, (r.d.notes || []).length ? L((r.d.notes.length) + ' notes', (r.d.notes.length) + ' notater') : ''].filter(Boolean).join(' · ')) + '</small></span></a></li>'; }).join('') + '</ul>' : '<p class="t-empty">' + L('No inspections yet. In /cmd: Work → Building inspection → a report → Send to Team, then Import from /cmd here.', 'Ingen befaringer ennå. I /cmd: Jobb → Bygningsbefaring → en rapport → Send til Team, så Importer fra /cmd her.') + '</p>') + '</section>';
+    return out;
+  }
+  /* Team's own files carry this release's BUILD, so a new release never runs with yesterday's Documentation from a cache (2026-11-29: the first load after a release showed the old file card) */
+  function vOf(src) { return /^\/dc\//.test(src) && src.indexOf('?') < 0 ? src + '?v=' + BUILD : src; }
+  function loadJs(src) { src = vOf(src); return new Promise(function (res, rej) { var sc = document.createElement('script'); sc.src = src; sc.onload = res; sc.onerror = rej; document.head.appendChild(sc); }); }
+  function loadCss(href) { href = vOf(href); if (document.querySelector('link[href="' + href + '"]')) return; var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = href; document.head.appendChild(l); }
+  var docsP = null;
+  function docsReady() {
+    if (!docsP) {
+      loadCss('/dc/bi/bi.css'); loadCss('/dc/dc.css');
+      window.PAGED_PDF_VENDOR = '/dc/vendor/';
+      window.I18N = { lang: nb ? 'nb' : 'en', k: function (key, en, o) { var t = (nb && window.DC_NB && window.DC_NB[key]) || en; if (o) t = t.replace(/\{(\w+)\}/g, function (m, x) { return o[x] != null ? o[x] : m; }); return t; }, apply: function () {} };
+      window.Quick = { toast: function (h, undo) { var tx = String(h).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(); if (typeof undo === 'function') undoToast(tx, undo); else toast(tx); } };   /* Documentation's Undo reaches Team's toast (it was dropped before 2026-11-25) */
+      window.PageTabs = { show: function () { S.dtab = 'doc'; showDtab(); } };
+      window.DocHost = { Fe: DFe, LP: { nsName: nsName, ownMap: teamNs },
+        /* NS code names for the whole team (JP 2026-11-17 09:37): one encrypted settings record (cfgnsnames), written by admins */
+        /* own codes in file naming (JP 2026-11-25): the team template (cfgncodes, the "codes" action – admin by default) and each person's own list (a 'mine' record only they write) */
+        codes: { t: function () { var r = S.recs.cfgncodes; return r && !r.del && r.d && r.d.c && typeof r.d.c === 'object' ? r.d.c : {}; }, mig: function () { var r = S.recs.cfgncodes; return !!(r && !r.del && r.d && r.d.mig); },
+          m: function () { var r = S.recs[mineId()]; return r && !r.del && r.d && r.d.c && typeof r.d.c === 'object' ? r.d.c : {}; }, can: function () { return canDo('codes'); }, mineOk: function () { return rank() >= 0; },
+          save: function (which, map) { return which === 't' ? putRec('cfg', 'cfgncodes', { c: map, mig: 1 }) : putRec('mine', mineId(), { c: map }); } },
+        /* the file suggestions that learn (JP 2026-11-25): your own votes (only you and admins get them), the team's finished rules (no counts) */
+        learn: { mine: function () { var r = S.recs[lrnId()]; return r && !r.del && r.d ? r.d.o || null : null; }, saveMine: function (o) { return putRec('lrn', lrnId(), { o: o }); },
+          rules: function () { var r = S.recs.cfglearn; return r && !r.del && r.d && r.d.r ? r.d.r : {}; }, saveRules: function (r) { return canDo('codes') ? putRec('cfg', 'cfglearn', { r: r }) : Promise.resolve(false); },
+          all: function () { var out = []; Object.keys(S.recs).forEach(function (id) { var r = S.recs[id]; if (r && !r.del && r.k === 'lrn' && r.d && r.d.o) out.push({ o: r.d.o, me: r.by === S.me.email }); }); return out; } },
+        nsShared: true, nsCan: function () { return rank() >= 3; }, nsSave: function (m) { var d = m ? { m: Object.assign({}, teamNs(), m) } : { m: {} }; for (var nk in d.m) if (d.m[nk] == null || d.m[nk] === '') delete d.m[nk];   /* null or empty removes a code */ return putRec('cfg', 'cfgnsnames', d, L('NS code names', 'NS-kodenavn')).then(function (ok) { draw(); return ok; }); }, profile: function () { return { name: S.me.member.name, employer: S.me.team.name }; }, team: true, store: DStore, rank: function () { return rank(); }, can: function (a, raw) { return canDo(a, raw); }, flowOn: function () { return flowCfgOn(); },
+        uplinks: function (pid) { return links().filter(function (r) { return r.d && r.d.pid === pid && !r.d.off && r.d.exp > Date.now(); }).map(function (r) { return { id: r.id, exp: new Date(r.d.exp).toISOString().slice(0, 10) }; }); },
+        uplinkOff: function (id) { upOff(id); },
+        linkFiles: function (pid) { var L0 = list('upl').filter(function (r) { return r.d && r.d.pid === pid && r.d.key; }); return L0.reduce(function (pr, r) { return pr.then(function (acc) { return linkFiles(r).then(function (fs) { return acc.concat(fs); }, function () { return acc; }); }); }, Promise.resolve([])); },
+        upDone: function (lid, fids) { return upDone(lid, fids); },
+        linksOff: function (pid) { return linksOff(pid); },
+        /* a project's delivered files, shared with the team (JP 2026-11-24): sent up encrypted, fetched on another device, removed with the file */
+        fup: function (blob, raw) { var g = gOfRaw(raw || ''); if ((rank() < 1 && !(g && ROLES.indexOf(roleIn(g)) >= 1)) || !blob || blob.size > FMAX) return Promise.resolve(null); return sendChunks(blob, g).catch(function () { return null; }); },
+        fget: function (tf, name, type) { return getFile({ fid: tf.fid, n: tf.n, e: tf.e, name: name, type: type }); },
+        fdel: function (tf) { if (rank() < 1 || !tf || !tf.fid) return Promise.resolve(); return api('fdel', { method: 'POST', body: { fid: tf.fid, n: tf.n } }).catch(function () {}); },
+        uplink: function (pid) { if (rank() < 1) return; S.fproj = pid; uplinkSheet(); } };   /* Filer → "Entreprenøren har dem": the upload-link sheet with this project chosen */
+      docsP = loadJs('/dc/ns.js').then(function () { return loadJs('/dc/words.js'); }).then(function () { return loadJs('/dc/paged-pdf.js'); }).then(function () {
+        window.FdvPdf = { html: function (h, f, n) { var de = document.documentElement; de.__pdf = 1; de.style.zoom = '1'; var back = function (x) { de.__pdf = 0; de.style.zoom = ''; if (window.__teamFit) window.__teamFit(); return x; }; return Promise.resolve().then(function () { return window.PagedPdf.html(h, f, n); }).then(back, function (e) { back(); throw e; }); }, share: function (f) { return window.PagedPdf.share(f); } };   /* the PDF is laid out at its real size, never through the PC zoom */
+        return loadJs('/dc/doc-control.js');
+      }).catch(function (e) { docsP = null; toast(L('Could not load Documents. Try again.', 'Klarte ikke å laste Dokumenter. Prøv igjen.')); throw e; });
+    }
+    docsP.then(function () { window.dispatchEvent(new Event('tools:change')); }, function () {});
+  }
+  function showDtab() {
+    var a = document.getElementById('wkDocCtl'), b = document.getElementById('wkDocReq'), c = document.getElementById('tInsp'), d = document.getElementById('tFiles'); if (a) a.hidden = S.dtab !== 'doc'; if (b) b.hidden = S.dtab !== 'doc'; if (c) c.hidden = S.dtab !== 'insp'; if (d) { d.hidden = S.dtab !== 'files'; if (!d.hidden) loadUploads(); }
+    [].forEach.call(document.querySelectorAll('[data-dtab]'), function (x) { x.checked = x.dataset.dtab === S.dtab; });
+  }
+  var NSM = null;
+  function teamNs() { var r = S.recs.cfgnsnames; return r && !r.del && r.d && r.d.m && typeof r.d.m === 'object' ? r.d.m : {}; }
+  function nsName(code) {
+    var tn = teamNs()[String(code || '')]; if (tn) return tn;
+    if (!NSM) { NSM = {}; (window.NS3451 || []).forEach(function (q) { NSM[q[0]] = q; }); }
+    code = String(code || ''); var q = NSM[code] || NSM[code.slice(0, 2)] || NSM[code.slice(0, 1)]; return q ? (nb ? q[2] : q[1]) : '';
+  }
+  /* a stable record id for a project, line, type or the checklist */
+  function fnv(str) { var h1 = 0x811c9dc5, h2 = 0x01000193 ^ 0x5bd1e995; for (var i = 0; i < str.length; i++) { var c = str.charCodeAt(i); h1 = Math.imul(h1 ^ c, 16777619) >>> 0; h2 = Math.imul(h2 ^ c, 2246822519) >>> 0; } return ('0000000' + h1.toString(16)).slice(-8) + ('0000000' + h2.toString(16)).slice(-8); }
+  function drid(kind, a, b, c) { return kind + fnv([kind, a, b, c].join('|')); }
+  function clone(x) { return JSON.parse(JSON.stringify(x)); }
+  /* what Document control sees as its "tools": built fresh from the records each time */
+  function docState(base) {
+    var t = { dctl: [], dckrav: [], dctypes: [] }, heads = [], lines = {};
+    for (var id in S.recs) {
+      var r = S.recs[id]; if (!DK[r.k] || r.del || !r.d) continue;
+      if (base) base[id] = 1;
+      if (r.k === 'dcp' && r.d.p) heads.push(r.d);
+      else if (r.k === 'dcl' && r.d.l) (lines[r.d.key + '|' + r.d.pid] = lines[r.d.key + '|' + r.d.pid] || []).push(r.d);
+      else if (r.k === 'dct' && r.d.t) t.dctypes.push(clone(r.d.t));
+      else if (r.k === 'dcr' && r.d.r) { if (r.d.id) (t.dcreqs = t.dcreqs || []).push(Object.assign(clone(r.d.r), { id: r.d.id })); else t.dcreq = clone(r.d.r); }   /* other clients' checklists carry an id */
+    }
+    heads.forEach(function (h) {
+      if (h.key !== 'dctl' && h.key !== 'dckrav') return;
+      var p = clone(h.p); p.lines = (lines[h.key + '|' + p.id] || []).sort(function (a, b) { return a.o - b.o; }).map(function (x) { return clone(x.l); });
+      t[h.key].push(p);
+    });
+    return t;
+  }
+  /* the plan file and Excel edits as shared records (kind dcf = a file, dce = edits), so the whole team has the same coloured plan */
+  function b64Of(buf) { var u = new Uint8Array(buf), s = ''; for (var i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); }
+  var DStore = {
+    get: function (key) {
+      var r = S.recs[drid('f', key)]; if (!r || r.del || !r.d) return Promise.resolve(null);
+      if (r.d.b64 != null) { var b = atob(r.d.b64), u = new Uint8Array(b.length); for (var i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return Promise.resolve(new Blob([u], { type: r.d.type || '' })); }
+      return Promise.resolve(clone(r.d.o));
+    },
+    put: function (key, val) {
+      var id = drid('f', key);
+      if (val && typeof val.arrayBuffer === 'function') return val.arrayBuffer().then(function (buf) {
+        if (buf.byteLength > 600000) return false;   /* bigger plans stay on the device that imported them */
+        return putRec('dcf', id, { key: key, name: val.name || '', type: val.type || '', b64: b64Of(buf) });
+      });
+      clearTimeout(DStore.t[key]); return new Promise(function (ok) { DStore.t[key] = setTimeout(function () { putRec('dce', id, { key: key, o: val || {} }).then(ok); }, 1500); });   /* typing in the editor: saved once it pauses */
+    },
+    del: function (key) { var id = drid('f', key); return S.recs[id] && !S.recs[id].del ? delRec(id) : Promise.resolve(true); },
+    t: {}
+  };
+  var DFe = {
+    tools: function () { S.docBase = {}; return docState(S.docBase); },
+    list: function (k) { var t = docRO(); return Array.isArray(t[k]) ? t[k] : []; },   /* read-only callers: cached until a document record changes */
+    saveTools: function (t) { saveDocs(t, S.docBase, true); hereLater(); }
+  };
+  /* "Continue where you left off" (JP 2026-11-29 15:46): after you change something in a project, the place – project, step, the naming box
+     and the file card – is kept in your own 'here' record (sealed, only yours) a few seconds later; Oversikt offers it on every device */
+  var HERE_T = 0;
+  function devId() { try { var d = localStorage.getItem('team.dev'); if (!d) { d = Math.random().toString(36).slice(2, 10); localStorage.setItem('team.dev', d); } return d; } catch (e) { return ''; } }
+  var HERE0 = null, HERE_EDIT = 0;
+  /* only your own edits count (live audit 2026-11-29: opening the naming box saved its suggestions and made the card) – a real tap, choice,
+     typing or drop in Documentation, not one that only opens, closes, moves or looks */
+  var HERE_NAV = '[data-dctab],[data-dcfreshopen],[data-dcnexp],[data-dcnfgo],[data-dcnfx],[data-dcview],[data-dcff],[data-dcback],[data-dcopen],[data-dcstep],[data-dcaddm],[data-dcprojinfo],[data-dcsel],[data-dcfreshlater],[data-dcppx],[data-act]';
+  ['click', 'change', 'input', 'drop', 'submit'].forEach(function (ev) {
+    document.addEventListener(ev, function (e) {
+      var t = e.target; if (!e.isTrusted || !t || !t.closest || !t.closest('#wkDocCtl, #wkDocReq, #dcPopHold, .dcn-fpop, .dcn-ov, .dx-tov')) return;
+      if (ev === 'click' && (t.closest(HERE_NAV) || !t.closest('button, a, label, [role=button]') || t.closest('.fdz-ov'))) return;   /* the viewer only looks */
+      if (t.matches && t.matches('[data-dcpq], input[type=search]')) return;
+      HERE_EDIT = Date.now();
+    }, true);
+  });
+  function hereLater() { if (Date.now() - HERE_EDIT > 6000) return; var p0 = window.__dcPlace && window.__dcPlace(); if (p0 && (p0.ff || !HERE0 || HERE0.p !== p0.p)) HERE0 = p0; clearTimeout(HERE_T); HERE_T = setTimeout(hereSave, 2500); }
+  function hereSave() {
+    var pl = window.__dcPlace && window.__dcPlace(), p0 = HERE0; HERE0 = null;
+    if (pl && !pl.ff && p0 && p0.ff && p0.p === pl.p && p0.tab === pl.tab) pl = p0;   /* the naming box was closed meanwhile: still the file you were on */
+    if (!pl || !pl.p || !S.me || !S.me.email) return;
+    var o = { p: pl.p, tab: pl.tab || '', ff: pl.ff || '', f: pl.f || '', i: pl.i || 0, n: pl.n || 0, left: pl.left == null ? -1 : pl.left, t: Date.now(), dev: devId() };
+    var cur = S.recs[hereId()], c = cur && !cur.del && cur.d;
+    if (c && !c.x && c.p === o.p && c.tab === o.tab && c.ff === o.ff && c.f === o.f && c.left === o.left && c.dev === o.dev && o.t - c.t < 60000) return;   /* nothing new: no write */
+    putRec('here', hereId(), o, undefined, undefined, true);
+  }
+  function hereRec() { var r = S.recs[hereId()]; return r && !r.del && r.d && r.d.p ? r.d : null; }
+  var STEPN = { krav: ['Requirements', 'Krav'], plan: ['Document plan', 'Dokumentplan'], lev: ['Delivery', 'Levering'], cmp: ['Comparison', 'Sammenligning'], end: ['Final check', 'Sluttkontroll'], report: ['Final check', 'Sluttkontroll'] };
+  function hereCard() {
+    var h = hereRec(); if (!h || h.x) return '';
+    var p = (docRO().dctl || []).filter(function (q) { return q.id === h.p; })[0]; if (!p) return '';   /* the project is gone, or you no longer have it */
+    if (h.ff && h.left === 0) return '';   /* nothing left to name there */
+    if (Date.now() - (h.t || 0) > 21 * 864e5) return '';   /* three weeks: no longer where you were */
+    var st = STEPN[h.tab] ? L(STEPN[h.tab][0], STEPN[h.tab][1]) : '', bits = [st];
+    if (h.ff) bits.push(L('Give names', 'Gi navn'));
+    if (h.ff && h.n) bits.push(L('file ' + Math.max(1, Math.min(h.i || 1, h.n)) + ' of ' + h.n, 'fil ' + Math.max(1, Math.min(h.i || 1, h.n)) + ' av ' + h.n));
+    var left = h.ff && h.left > 0 ? '<b class="t-num">' + esc(L(h.left + ' left', h.left + ' igjen')) + '</b>' : '';
+    var m = Math.round((Date.now() - h.t) / 60000), when = m < 2 ? L('Just now', 'Akkurat nå') : m < 60 ? L(m + ' min ago', 'For ' + m + ' min siden') : m < 60 * 24 ? L(Math.round(m / 60) + ' h ago', 'For ' + Math.round(m / 60) + ' t siden') : ago(h.t);
+    var where = h.dev && h.dev !== devId() ? L(', on another device', ', på en annen enhet') : L(', on this device', ', på denne enheten');
+    return '<div class="t-card acc t-here"><button class="t-btn ghost sm t-herex" type="button" data-act="hereHide" aria-label="' + esc(L('Hide', 'Skjul')) + '">' + ic('x') + '</button>' +
+      '<p class="t-h"><span>' + L('Continue where you left off', 'Fortsett der du slapp') + '</span></p><h2>' + esc(p.name) + '</h2>' +
+      '<p class="t-herel">' + esc(bits.filter(Boolean).join(' · ')) + (left ? ' · ' + left : '') + '</p><p class="t-small">' + esc(when + where) + '</p>' +
+      '<button class="t-btn" type="button" data-act="hereGo">' + L('Continue', 'Fortsett') + '</button></div>';
+  }
+  function hereGo() {
+    var h = hereRec(); if (!h) return;
+    window.__dcResume = { p: h.p, tab: h.tab, ff: h.ff, f: h.f };   /* doc-control opens the step, the naming box and the file (the next unfinished one if that one is done) */
+    S.dtab = 'doc'; location.hash = '#dc=' + h.p;
+  }
+  function wanted(t) {
+    var want = {};
+    ['dctl', 'dckrav'].forEach(function (key) {
+      (t[key] || []).forEach(function (p) {
+        if (!p || !p.id) return;
+        var h = clone(p), ls = h.lines || []; delete h.lines;
+        var g = gOfRaw(key === 'dctl' && p.krav ? p.krav : p.id);   /* the project's group id: requirements and their control project are one (access) */
+        want[drid('p', key, p.id)] = { k: 'dcp', d: { key: key, p: h }, g: g };
+        ls.forEach(function (l, i) { if (l && l.id) want[drid('l', key, p.id, l.id)] = { k: 'dcl', d: { key: key, pid: p.id, l: l, o: i }, g: g }; });
+      });
+    });
+    (t.dctypes || []).forEach(function (ty) { if (ty && ty.id) want[drid('t', ty.id)] = { k: 'dct', d: { t: ty } }; });
+    if (t.dcreq) want[drid('r', 'checklist')] = { k: 'dcr', d: { r: t.dcreq } };
+    (t.dcreqs || []).forEach(function (r) { if (r && r.id) want[drid('r', 'checklist', r.id)] = { k: 'dcr', d: { r: r, id: r.id } }; });
+    return want;
+  }
+  /* save what changed: new and changed records, and deletes only of what was there when Document control read it */
+  async function saveDocs(t, base, first) {
+    if (rank() < 1 && !ownProjectRole()) { toast(L('Your role can only read.', 'Rollen din kan bare lese.')); window.dispatchEvent(new Event('tools:change')); return; }
+    var want = wanted(t), ops = [], names = {}, blocked = 0;
+    for (var id in want) {
+      var cur = S.recs[id], w = want[id];
+      if (cur && !cur.del && cur.d && JSON.stringify(cur.d) === JSON.stringify(w.d)) continue;
+      /* approving a document is for Can approve and Admin */
+      if (w.k === 'dcl' && w.d.l.st === 'ok' && ROLES.indexOf(roleIn(w.g)) < ROLES.indexOf(accMin('approve')) && !(cur && cur.d && cur.d.l && cur.d.l.st === 'ok')) { if (cur && cur.d) w.d.l.st = cur.d.l.st; else w.d.l.st = 'recv'; blocked++; if (cur && cur.d && JSON.stringify(cur.d) === JSON.stringify(w.d)) continue; }
+      ops.push({ id: id, k: w.k, d: w.d, g: w.g });
+      var pn = w.k === 'dcp' ? w.d.p.name : w.k === 'dcl' ? (want[drid('p', w.d.key, w.d.pid)] || { d: { p: {} } }).d.p.name : ''; if (pn) names[pn] = 1;
+    }
+    for (var rid2 in base) if (!want[rid2] && S.recs[rid2] && !S.recs[rid2].del) ops.push({ id: rid2, k: S.recs[rid2].k, del: true });
+    if (blocked) toast(L('Only people who can approve can mark a document Approved.', 'Bare de som kan godkjenne, kan merke et dokument Godkjent.'));
+    if (!ops.length) { if (blocked) window.dispatchEvent(new Event('tools:change')); return; }
+    /* show it at once; the server's answer follows */
+    S.docGen++;
+    S.pend = S.pend || {}; ops.forEach(function (o) { S.pend[o.id] = (S.pend[o.id] || 0) + 1; });
+    ops.forEach(function (o) { var cur = S.recs[o.id]; if (o.del) { if (cur) cur.del = 1; } else S.recs[o.id] = Object.assign({}, cur || { id: o.id, k: o.k, v: 0 }, { d: o.d, del: 0, locked: false });
+    setTimeout(function () { autoDone().catch(function () {}); }, 1500);   /* a document approved here closes the actions that wait for it */ });
+    window.dispatchEvent(new Event('tools:change'));
+    /* the page shows the change at once; the sending waits for the save before it (JP 2026-11-29 "look into it"): many files at once made saves
+       run side by side with the same record versions, the server turned the later ones down and Team said changes were lost */
+    var job = function () { return sendDocs(ops, names, t, base, first); };
+    if (first === false) return job();
+    return (SDQ = SDQ.then(job, job));
+  }
+  var SDQ = Promise.resolve();
+  async function sendDocs(ops, names, t, base, first) {
+    try { return await sendDocs0(ops, names, t, base, first); } finally { unpend(ops); }
+  }
+  function unpend(ops) { if (ops.__unp) return; ops.__unp = 1; ops.forEach(function (o) { if (S.pend && S.pend[o.id] > 0) S.pend[o.id]--; }); }
+  async function sendDocs0(ops, names, t, base, first) {
+    var e = S.me.team.epoch, failed = 0;
+    var sum = Object.keys(names).length ? Object.assign({ e: e }, await seal({ t: L('Documents: ', 'Dokumenter: ') + Object.keys(names).join(', ').slice(0, 160) }, 'log', e)) : undefined;
+    for (var i = 0; i < ops.length; i += 400) {
+      var part = ops.slice(i, i + 400), recs = [];
+      for (var j = 0; j < part.length; j++) {
+        var o = part[j], v = S.recs[o.id] ? S.recs[o.id].v || 0 : 0;
+        if (o.del) recs.push({ id: o.id, k: o.k, del: true, v: v });
+        else { var sl = await seal(o.d, o.id + '|' + o.k + '|' + e, e), rc = { id: o.id, k: o.k, e: e, iv: sl.iv, ct: sl.ct, v: v }; if (o.g && !(S.raw[o.id] && S.raw[o.id].g)) rc.g = o.g; recs.push(rc); }
+      }
+      try {
+        var res = await api('batch', { method: 'PUT', body: { recs: recs, s: i ? undefined : sum } });
+        res.results.forEach(function (x) { var r = S.recs[x.id]; if (x.error) { failed++; return; } if (r) { r.v = x.v; r.t = x.t; r.by = S.me.email; r.e = e; } var r0 = recs.filter(function (q) { return q.id === x.id; })[0]; if (r0) S.raw[x.id] = r0.del ? Object.assign({}, S.raw[x.id] || { id: x.id, k: r0.k }, { del: 1, v: x.v }) : { id: x.id, k: r0.k, e: r0.e, iv: r0.iv, ct: r0.ct, v: x.v, t: x.t, by: S.me.email, seq: x.seq }; }); saveCache();
+      } catch (err) {
+        if (err.offline) { recs.forEach(function (r0) { enqueue(Object.assign({}, r0, { s: undefined })); }); continue; }   /* no signal: each change waits */
+        toast(failMsg(err)); failed += part.length; if (err.status === 403) break;
+      }
+    }
+    unpend(ops);   /* sent (or refused): the server's copy counts again – a refused save must see the other person's change */
+    if (failed) {
+      /* someone changed the same line meanwhile: take theirs, then put my changes on top once */
+      await pull(false).catch(function () {});
+      if (first) return saveDocs(t, base, false);
+      toast(L('Some changes could not be saved – the newest version is shown.', 'Noen endringer kunne ikke lagres – den nyeste versjonen vises.'));
+      window.dispatchEvent(new Event('tools:change'));
+    }
+  }
+  /* a project sent from /cmd (Document control → Send to Team) */
+  /* building inspections shared from /cmd (JP 23:46): the report (without photos) as one record; the team adds notes */
+  function cleanHtml(h) {
+    var d = new DOMParser().parseFromString('<div>' + String(h).slice(0, 600000) + '</div>', 'text/html'), root = d.body.firstChild;
+    [].forEach.call(root.querySelectorAll('script,iframe,object,embed,link,meta,style,form,input,button,textarea,select,base'), function (x) { x.remove(); });
+    [].forEach.call(root.querySelectorAll('*'), function (x) { [].slice.call(x.attributes).forEach(function (a) { if (/^on/i.test(a.name) || (/^(href|src|xlink:href|action)$/i.test(a.name) && /^\s*(javascript|data:text)/i.test(a.value))) x.removeAttribute(a.name); }); });
+    return root.innerHTML;
+  }
+  async function importInsp(j) {
+    var id = 'i' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    var d = { name: String(j.r.name || L('Inspection', 'Befaring')).slice(0, 120), no: String(j.r.no || '').slice(0, 40), date: String(j.r.date || '').slice(0, 10), address: String(j.r.address || '').slice(0, 160), html: cleanHtml(j.html), notes: [] };
+    if (await putRec('insp', id, d, L('Inspection: ', 'Befaring: ') + d.name)) { toast(L('Imported: ', 'Importert: ') + d.name); S.dtab = 'insp'; location.hash = '#in=' + id; }
+  }
+  function inspections() { return list('insp').sort(function (a, b) { return (b.d.date || '').localeCompare(a.d.date || ''); }); }
+  function viewInsp(id) {
+    var r = S.recs[id]; if (!r || r.del || !r.d) return '<p class="t-empty">' + L('Not found.', 'Fant ikke.') + '</p>';
+    var d = r.d, out = '<div class="t-top t-noprint"><a class="t-back" href="#docs">' + ic('back') + L('Inspections', 'Befaringer') + '</a><button class="t-btn ghost sm" type="button" data-act="inspPdf" data-id="' + id + '">PDF</button></div>';
+    out += '<article class="rp-doc rp-inline dc-host t-insp">' + d.html + '</article>';
+    out += '<p class="t-h">' + L('Notes from the team', 'Notater fra teamet') + '</p><ul class="t-list">' + (d.notes || []).map(function (n) { return '<li><span class="grow"><span>' + esc(n.text) + '</span><small>' + esc(nameOf(n.by) + ' · ' + fmtTime(n.t)) + '</small></span></li>'; }).join('') + (d.notes && d.notes.length ? '' : '<li><span class="grow t-empty">' + L('No notes yet.', 'Ingen notater ennå.') + '</span></li>') + '</ul>';
+    if (rank() >= 1) out += '<form class="t-form" data-form="inote" data-id="' + id + '"><label class="t-lbl">' + L('Add a note', 'Legg til et notat') + '<textarea name="text" rows="3" maxlength="2000" required></textarea></label><button class="t-btn" type="submit">' + L('Save', 'Lagre') + '</button></form>';
+    return out;
+  }
+  async function onInote(f) {
+    var id = f.dataset.id, r = S.recs[id]; if (!r || !r.d) return; var tx = f.text.value.trim(); if (!tx) return;
+    busy(f, true);
+    var d = Object.assign({}, r.d, { notes: (r.d.notes || []).concat([{ by: S.me.email, t: Date.now(), text: tx.slice(0, 2000) }]) });
+    if (await putRec('insp', id, d, L('Note on ', 'Notat på ') + d.name)) draw(); else busy(f, false);
+  }
+  function importDoc(file) {
+    try { closeSheet(); } catch (x) {}   /* chosen in Settings (review 19) */
+    var fr = new FileReader();
+    fr.onload = function () {
+      var j = null; try { j = JSON.parse(fr.result); } catch (x) {}
+      if (j && j.team === 'insp' && typeof j.html === 'string' && j.r) { importInsp(j); return; }
+      if (j && j.team === 'dcbundle' && Array.isArray(j.krav)) { importBundle(j); return; }
+      if (!j || (j.team !== 'dctl' && j.team !== 'dckrav') || !j.p || typeof j.p.name !== 'string' || !Array.isArray(j.p.lines)) { toast(L('That is not a project file from /cmd.', 'Det er ikke en prosjektfil fra /cmd.')); return; }
+      var key = j.team;   /* dctl = a Document control project, dckrav = a Document requirements list */
+      var p = j.p, nid = Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+      p.id = nid; p.files = []; p.made = p.made || new Date().toISOString(); p.name = String(p.name).slice(0, 120);
+      p.lines = p.lines.filter(function (l) { return l && typeof l === 'object'; }).slice(0, 3000).map(function (l) { l.files = []; l.id = l.id ? String(l.id).slice(0, 40) : nid + Math.random().toString(36).slice(2, 6); return l; });
+      var t = DFe.tools(); t[key].push(p); saveDocs(t, S.docBase, true).then(function () {
+        toast(L('Imported: ', 'Importert: ') + p.name);
+        S.dtab = 'doc'; location.hash = (key === 'dckrav' ? '#dr=' : '#dc=') + nid;
+      });
+    };
+    fr.readAsText(file);
+  }
+
+  /* everything from /cmd's Document requirements in one file (JP 2026-11-16: Team is the home – everybody uses them): every
+     list, the client checklists and the project types. A list keeps where it came from (src), so importing the file again
+     updates it instead of adding a second copy; types and checklists are matched by their id. */
+  function importBundle(j) {
+    if (rank() < 1) { toast(L('Your role can only read.', 'Rollen din kan bare lese.')); return; }
+    var t = DFe.tools(), now = new Date().toISOString(), nl = 0, nu = 0;
+    var cleanP = function (p) { var q = JSON.parse(JSON.stringify(p)); q.files = []; q.name = String(q.name || '').slice(0, 120) || L('Untitled', 'Uten navn');
+      q.lines = (Array.isArray(q.lines) ? q.lines : []).filter(function (l) { return l && typeof l === 'object'; }).slice(0, 3000).map(function (l) { l.files = []; l.id = l.id ? String(l.id).slice(0, 40) : Math.random().toString(36).slice(2, 10); return l; }); return q; };
+    j.krav.slice(0, 300).forEach(function (p) {
+      if (!p || typeof p !== 'object' || typeof p.name !== 'string') return;
+      var q = cleanP(p), src = String(p.id || '').slice(0, 60), have = src ? t.dckrav.filter(function (x) { return x.src === src; })[0] : null;
+      q.src = src; q.made = q.made || now;
+      if (have) { q.id = have.id; t.dckrav = t.dckrav.map(function (x) { return x === have ? q : x; }); nu++; }
+      else { q.id = Date.now().toString(36) + Math.random().toString(36).slice(2, 7); t.dckrav.push(q); nl++; }
+    });
+    var byId = function (list, x) { return (list || []).filter(function (y) { return y && y.id === x.id; })[0]; };
+    (Array.isArray(j.dctypes) ? j.dctypes : []).slice(0, 200).forEach(function (ty) { if (!ty || !ty.id || typeof ty.name !== 'string') return; var h = byId(t.dctypes, ty); if (h) t.dctypes = t.dctypes.map(function (x) { return x === h ? ty : x; }); else t.dctypes.push(ty); });
+    var reqs = [].concat(j.dcreq ? [j.dcreq] : [], Array.isArray(j.dcreqs) ? j.dcreqs : []).filter(function (r) { return r && typeof r === 'object' && r.codes; });
+    reqs.forEach(function (r, i) {
+      if (i === 0 && !t.dcreq) { t.dcreq = r; return; }   /* the first checklist becomes the team's default if it has none */
+      if (t.dcreq && JSON.stringify(t.dcreq.codes) === JSON.stringify(r.codes)) return;   /* the same checklist already */
+      var rr = Object.assign({}, r, { id: r.id || 'c' + fnv(JSON.stringify(r.codes)) }); t.dcreqs = t.dcreqs || [];
+      var h = byId(t.dcreqs, rr); if (h) t.dcreqs = t.dcreqs.map(function (x) { return x === h ? rr : x; }); else t.dcreqs.push(rr);
+    });
+    saveDocs(t, S.docBase, true).then(function () {
+      toast(L('Imported: {a} new and {b} updated lists, the checklists and the project types', 'Importert: {a} nye og {b} oppdaterte lister, sjekklistene og prosjekttypene').replace('{a}', nl).replace('{b}', nu));
+      S.dtab = 'doc'; location.hash = '#docs'; draw();
+    });
+  }
+
+  /* ---------- shared files (Documents → Files): encrypted on this device in chunks of 1 MB, the name in a 'file' record ---------- */
+  var CHUNK = 1000000, FMAX = 55e6;
+  function hexId(n) { return [].map.call(rnd(n), function (b) { return ('0' + b.toString(16)).slice(-2); }).join(''); }
+  function fsize(b) { return b > 1e6 ? (b / 1e6).toFixed(1).replace('.', nb ? ',' : '.') + ' MB' : Math.max(1, Math.round((b || 0) / 1e3)) + ' kB'; }
+  function files() { return list('file').sort(function (a, b) { return (b.d.at || 0) - (a.d.at || 0); }); }
+  /* the documentation state for reading, built once per change (S.docGen). The Overview's week asked for a project's name once per line,
+     and each ask built the whole state again – with ~3 000 lines that froze Team for 20 s (JP 2026-11-16 20:06) */
+  function docRO() { if (S.docCache && S.docCache.gen === S.docGen) return S.docCache.t; var t = docState(); S.docCache = { gen: S.docGen, t: t }; return t; }
+  function projects() { return (docRO().dctl || []).map(function (p) { return { id: p.id, name: p.name }; }); }
+  function projName(pid, key) { var t = docRO(); if (!t._names) { t._names = {}; (t.dckrav || []).forEach(function (p) { t._names['dckrav|' + p.id] = p.name + ' (' + L('requirements', 'krav') + ')'; }); (t.dctl || []).forEach(function (p) { t._names[p.id] = t._names['dctl|' + p.id] = p.name; }); } return t._names[key ? key + '|' + pid : pid] || ''; }
+  /* the encrypted pieces of one file – shared files and, since 2026-11-24, a project's delivered files (DocHost.fup) */
+  /* a Documentation project's group id from its own id (requirements and their control project are one) */
+  function gOfPid(pid) { if (!pid) return ''; var raw = ''; Object.keys(S.recs).some(function (id) { var r = S.recs[id]; if (!r || r.del || r.k !== 'dcp' || !r.d || !r.d.p || r.d.p.id !== pid) return false; raw = r.d.key === 'dctl' && r.d.p.krav ? r.d.p.krav : r.d.p.id; return true; }); return gOfRaw(raw); }
+  /* a file's pieces are read, locked and sent by a worker, off the page's thread (JP 2026-11-27 "runs in the background first, then just
+     shows up"); if the worker can't start or can't take the key, the page does it itself as before */
+  var UPW = null, UPWN = 0, UPWQ = {};
+  function upWorker() { if (UPW === false) return null; if (UPW) return UPW; try { UPW = new Worker('/up-worker.js?v=' + BUILD); UPW.onmessage = function (ev) { var m = ev.data || {}, q = UPWQ[m.id]; if (!q) return; delete UPWQ[m.id]; q(m); }; UPW.onerror = function () { var all = UPWQ; UPWQ = {}; UPW = false; Object.keys(all).forEach(function (k) { all[k]({ fail: 'worker' }); }); }; } catch (x) { UPW = false; } return UPW || null; }
+  function sendChunksW(file, g, e, fid) {
+    var w = upWorker(); if (!w) return Promise.resolve(null);
+    return new Promise(function (res, rej) {
+      var id = ++UPWN; UPWQ[id] = function (m) {
+        if (m.ok) return res({ fid: fid, n: m.n, e: e });
+        if (m.fail) return res(null);   /* the worker couldn't: the page does it */
+        if (m.offline) { var eo = new Error('offline'); eo.offline = true; authProbe(); return rej(eo); }
+        if (m.status === 401 && S.me) authGone(); var er = new Error(m.error || ('HTTP ' + m.status)); er.status = m.status; er.data = m.data; rej(er);
+      };
+      try { w.postMessage({ id: id, file: file, key: S.keys[e], epoch: e, fid: fid, tid: S.tid, g: g || '', chunk: CHUNK }); } catch (x) { delete UPWQ[id]; UPW = false; res(null); }
+    });
+  }
+  async function sendChunks(file, g) {
+    var e = S.me.team.epoch, fid = hexId(16), n = Math.max(1, Math.ceil(file.size / CHUNK));
+    var wr = await sendChunksW(file, g, e, fid); if (wr) return wr;
+    for (var i = 0; i < n; i++) {
+      var part = new Uint8Array(await file.slice(i * CHUNK, (i + 1) * CHUNK).arrayBuffer()), iv = rnd(12);
+      var ct = await C.encrypt({ name: 'AES-GCM', iv: iv, additionalData: TE.encode(fid + '|' + i + '|' + e) }, S.keys[e], part);
+      await api('fchunk', { method: 'PUT', body: g ? { fid: fid, n: i, iv: b64(iv), ct: b64(ct), g: g } : { fid: fid, n: i, iv: b64(iv), ct: b64(ct) } });
+    }
+    return { fid: fid, n: n, e: e };
+  }
+  async function sendFile(file, pid) {
+    if (file.size > FMAX) { toast(L('Too big (over 55 MB): ', 'For stor (over 55 MB): ') + file.name); return false; }
+    var g = gOfPid(pid), c = await sendChunks(file, g), fid = c.fid, n = c.n, e = c.e;
+    return putRec('file', 'fl' + fid.slice(0, 20), { fid: fid, n: n, e: e, name: String(file.name || 'file').slice(0, 160), type: file.type || '', size: file.size, pid: pid || '', at: Date.now() }, L('File: ', 'Fil: ') + file.name, g);
+  }
+  async function getFile(d) {
+    var parts = [], key = d.k ? await C.importKey('raw', ub64(d.k), 'AES-GCM', false, ['decrypt']) : S.keys[d.e];
+    if (!key) throw new Error('key');
+    for (var i = 0; i < d.n; i++) {
+      var c = await api('fchunk?fid=' + d.fid + '&n=' + i);
+      parts.push(new Uint8Array(await C.decrypt({ name: 'AES-GCM', iv: ub64(c.iv), additionalData: TE.encode(d.k ? d.lid + '|' + d.fid + '|' + i : d.fid + '|' + i + '|' + d.e) }, key, ub64(c.ct))));
+    }
+    return new File(parts, d.name, { type: d.type || 'application/octet-stream' });
+  }
+  /* open a file in Team: pictures, PDFs and text are shown right here; everything can be downloaded or shared */
+  var prevUrl = '';
+  function fileKind(t, n) { t = String(t || ''); n = String(n || '').toLowerCase(); return /^image\/(png|jpe?g|gif|webp|avif|bmp|svg)/.test(t) || /\.(png|jpe?g|gif|webp|avif)$/.test(n) ? 'img' : /pdf/.test(t) || /\.pdf$/.test(n) ? 'pdf' : /^text\/|json|csv/.test(t) || /\.(txt|csv|md|json|log)$/.test(n) ? 'text' : /^video\//.test(t) ? 'video' : 'other'; }
+  function fileView(f, name, sub) {
+    docsReady();
+    return docsP.then(function () { return window.DocNaming && window.DocNaming.view ? 0 : loadJs('/dc/doc-naming.js'); }).then(function () {
+      if (!window.DocNaming || !window.DocNaming.view) throw new Error('no viewer'); window.DocNaming.view(f, name, { sub: sub, share: true }); });
+  }
+  function pdfView(f, name) {
+    docsReady();
+    return docsP.then(function () { return window.DocNaming && window.DocNaming.view ? 0 : loadJs('/dc/doc-naming.js'); }).then(function () {
+      if (!window.DocNaming || !window.DocNaming.view) throw new Error('no viewer'); window.DocNaming.view(f, name); });
+  }
+  function openFile(d) {
+    if (prevUrl) { URL.revokeObjectURL(prevUrl); prevUrl = ''; }
+    var kind0 = fileKind(d.type, d.name);
+    /* a PDF, a picture or a text opens straight in the viewer – Download and Share in its top bar, no box in between (JP 2026-11-25) */
+    if ((kind0 === 'pdf' || kind0 === 'img' || kind0 === 'text') && !d.msg) { toast(L('Opening …', 'Åpner …'));
+      return getFile(d).then(function (f) { S.prevFile = f; return fileView(f, d.name, [fsize(d.size), d.who ? L('from ', 'fra ') + d.who : '', d.at ? fmtTime(d.at) : ''].filter(Boolean).join(' · ')); })
+        .then(function () { var tt = document.getElementById('toast'); if (tt && !tt.classList.contains('undo')) tt.classList.remove('on'); }, function (x) { toast(x && x.message === 'no viewer' ? L('Could not open the file.', 'Klarte ikke å åpne filen.') : failMsg(x)); }); }
+    var kind = fileKind(d.type, d.name), meta = [fsize(d.size), d.who ? L('from ', 'fra ') + d.who : '', d.at ? fmtTime(d.at) : ''].filter(Boolean).join(' · ');
+    openSheet('<h2 class="t-prevh">' + esc(d.name) + '</h2><p class="t-small">' + esc(meta) + '</p>' + (d.msg ? '<p class="t-prevmsg">' + esc(d.msg) + '</p>' : '') + '<div class="t-prev" id="prevBox"><p class="t-small">' + esc(L('Opening …', 'Åpner …')) + '</p></div>' +
+      '<div class="t-acts2"><button class="t-btn" type="button" data-act="fdl" disabled>' + L('Download', 'Last ned') + '</button>' + (navigator.share ? '<button class="t-btn ghost" type="button" data-act="fshare" disabled>' + L('Share', 'Del') + '</button>' : '') + '</div><button class="t-btn ghost wide" type="button" data-act="close">' + L('Close', 'Lukk') + '</button>', 'wide');
+    getFile(d).then(function (f) {
+      var box = document.getElementById('prevBox'); if (!box) return;
+      S.prevFile = f; prevUrl = URL.createObjectURL(f);
+      document.querySelectorAll('[data-act=fdl],[data-act=fshare]').forEach(function (b) { b.disabled = false; });
+      if (kind === 'img') box.innerHTML = '<img src="' + prevUrl + '" alt="' + esc(d.name) + '">';
+      else if (kind === 'pdf') {   /* the viewer from Documents: pinch and double-tap zoom the PDF itself, not the whole page (JP 2026-11-23 – a PDF in a frame can't be zoomed on its own on iPhone/iPad) */
+        box.innerHTML = '<p class="t-small">' + esc(L('Opening …', 'Åpner …')) + '</p>';
+        pdfView(f, d.name).then(function () { box.innerHTML = '<button class="t-btn ghost" type="button" data-act="fpview">' + esc(L('Show the PDF again', 'Vis PDF-en igjen')) + '</button>'; },
+          function () { box.innerHTML = '<iframe src="' + prevUrl + '#view=FitH" title="' + esc(d.name) + '"></iframe>'; });
+      }
+      else if (kind === 'video') box.innerHTML = '<video src="' + prevUrl + '" controls playsinline></video>';
+      else if (kind === 'text' && f.size < 6e6) f.text().then(function (t) { box.innerHTML = '<pre>' + esc(t.slice(0, 200000)) + '</pre>'; });
+      else box.innerHTML = '<p class="t-empty">' + esc(L('This kind of file can’t be shown here – download it to open it.', 'Denne filtypen kan ikke vises her – last den ned for å åpne den.')) + '</p>';
+    }, function () { var box = document.getElementById('prevBox'); if (box) box.innerHTML = '<p class="t-err">' + esc(L('Could not open the file.', 'Klarte ikke å åpne filen.')) + '</p>'; });
+  }
+  function saveFile(f) { var u = URL.createObjectURL(f), a = document.createElement('a'); a.href = u; a.download = f.name; a.rel = 'noopener'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(u); }, 60000); }
+  function projPick(name, cur) { return '<select name="' + name + '"><option value="">' + esc(L('No project', 'Uten prosjekt')) + '</option>' + projects().map(function (p) { return '<option value="' + esc(p.id) + '"' + (p.id === cur ? ' selected' : '') + '>' + esc(p.name) + '</option>'; }).join('') + '</select>'; }
+  /* switch an upload link off (Files, or the project's Filer): files already sent stay */
+  async function upOff(id) { var lo = S.recs[id]; if (!lo || !lo.d || !(await sure(L('Switch off this upload link? Nobody can send more on it. The files already sent stay here until you name, move or delete them.', 'Slå av denne opplastingslenken? Ingen kan sende mer med den. Filene som er sendt, blir liggende her til du gir dem navn, flytter eller sletter dem.')))) return; try { await api('uplink?lid=' + lo.d.lid, { method: 'DELETE' }); await putRec('upl', lo.id, Object.assign({}, lo.d, { off: 1, exp: Math.min(lo.d.exp, Date.now()) })); draw(); toast(L('The link is switched off', 'Lenken er slått av')); } catch (x) { toast(failMsg(x)); } }
+  function links() { return list('upl').filter(function (r) { return r.d.exp > Date.now() - 30 * 864e5; }).sort(function (a, b) { return b.d.exp - a.d.exp; }); }
+  function filesHtml() {
+    var fl = files(), by = {}, out = '';
+    /* Opplastinger is only about links (JP 2026-11-25 08:49): the link button; Add files / Take a photo and Shared files went –
+       project files live in Levering, contractors' files come on links. Shared files made before still show below until deleted. */
+    if (rank() >= 1) out += '<div class="t-uptop t-noprint"><button class="t-btn" type="button" data-act="uplink">' + ic('plus') + ' ' + L('New upload link', 'Ny opplastingslenke') + '</button></div>';   /* the same place and look as New project (2026-11-27) */
+    /* Opplastinger shows what is live or waiting – no history (JP 2026-11-24 22:56): a project's link sends its files straight into the
+       project's Levering; a link without a project keeps its files here until you rename and download them, put them in a project or just download them */
+    var ls = links().filter(function (r) { var live = r.d.exp > Date.now() && !r.d.off, hasP = r.d.pid && projName(r.d.pid); return live || !hasP; });
+    ls = ls.filter(function (r) { return !(S.upWipe && S.upWipe[r.d.lid]); });   /* "Slett filene" waits out its Undo time hidden */
+    /* the card (JP 2026-11-25): what acts on the link (Remind, Copy, Switch off – or Delete the files once it is off) sits small next to the title;
+       what acts on the files (Name and download, Put in a project) at the bottom; each file has its own eye and download */
+    if (!ls.length) out += '<p class="t-empty">' + L('No upload links right now. Send one to a contractor: files for a project go straight into its Levering, others wait here.', 'Ingen opplastingslenker nå. Send en til en entreprenør: filer til et prosjekt legges rett i Levering, andre venter her.') + '</p>';
+    if (ls.length) out += '<p class="t-h" data-uphead>' + L('Upload links', 'Opplastingslenker') + '</p>' + ls.map(function (r) { var live = r.d.exp > Date.now() && !r.d.off, hasP = !!(r.d.pid && projName(r.d.pid));
+      var top = live ? remindBtn(r) + '<button class="t-btn sm ghost" type="button" data-act="upcopy" data-id="' + esc(r.id) + '">' + L('Copy the link', 'Kopier lenken') + '</button>' + (rank() >= 1 ? '<button class="t-btn sm ghost t-danger" type="button" data-act="upoff" data-id="' + esc(r.id) + '">' + L('Switch off', 'Slå av') + '</button>' : '')
+        : (!hasP && rank() >= 1 ? '<button class="t-btn sm ghost t-danger" type="button" data-act="upwipe" data-id="' + esc(r.id) + '" hidden>' + L('Delete the files', 'Slett filene') + '</button>' : '');
+      return '<div class="t-card t-upl" data-lid="' + esc(r.d.lid) + '"' + (hasP ? '' : ' data-upwait') + '><div class="t-uph"><h2>' + esc(hasP ? projName(r.d.pid) : (r.d.label || L('Upload link', 'Opplastingslenke'))) + ' <span class="t-chip t-upcount"></span></h2>' + (top ? '<div class="t-uphb">' + top + '</div>' : '') + '</div>' +
+        '<p class="t-small">' + esc((live ? L('Works until ', 'Virker til ') + fmtTime(r.d.exp) : L('Switched off – nobody can send more', 'Slått av – ingen kan sende mer')) + ' · ' + (hasP ? L('files go straight into the project', 'filene legges rett i prosjektet') : L('no project', 'uten prosjekt'))) + '</p>' + (live ? lateLine(r) : '') +
+        (hasP ? '<p class="t-small"><a href="#dc=' + esc(r.d.pid) + '">' + L('Open the project', 'Åpne prosjektet') + '</a></p>' : '<ul class="t-list" data-ups="' + esc(r.d.lid) + '"><li class="t-small">' + esc(L('Looking for files …', 'Ser etter filer …')) + '</li></ul><div class="t-upacts" data-upacts="' + esc(r.d.lid) + '" hidden></div>') + '</div>'; }).join('');
+    fl.forEach(function (r) { var k = r.d.pid || ''; (by[k] = by[k] || []).push(r); });
+    if (!fl.length) return out;
+    out += '<p class="t-h"><span>' + L('Shared files', 'Delte filer') + '</span><span>' + fl.length + '</span></p>';
+    Object.keys(by).sort(function (a, b) { return (projName(a) || '~').localeCompare(projName(b) || '~'); }).forEach(function (k) {
+      out += '<p class="t-sub">' + esc(projName(k) || L('No project', 'Uten prosjekt')) + '</p><ul class="t-list">' + by[k].map(function (r) {
+        return '<li><button class="t-row" type="button" data-act="fopen" data-id="' + esc(r.id) + '"><span class="grow"><span>' + esc(r.d.name) + '</span><small>' + esc([fsize(r.d.size), r.d.from ? (r.d.who ? L('from ', 'fra ') + r.d.who : L('from the upload link', 'fra opplastingslenken')) : nameOf(r.by), fmtTime(r.d.at || r.t)].filter(Boolean).join(' · ')) + '</small></span></button>' + (rank() >= 1 ? '<button class="t-icon" type="button" data-act="fdel" data-id="' + esc(r.id) + '" aria-label="' + esc(L('Delete', 'Slett')) + '">×</button>' : '') + '</li>';
+      }).join('') + '</ul>';
+    });
+    return out;
+  }
+  /* when the last card goes (an old link with nothing waiting), the heading goes too and the empty text shows (2026-11-27 – a lone heading was left) */
+  function upEmpty() { if (document.querySelector('#app .t-upl')) return; var h = document.querySelector('#app [data-uphead]'); if (!h) return; var p = document.createElement('p'); p.className = 't-empty'; p.textContent = L('No upload links right now. Send one to a contractor: files for a project go straight into its Levering, others wait here.', 'Ingen opplastingslenker nå. Send en til en entreprenør: filer til et prosjekt legges rett i Levering, andre venter her.'); h.replaceWith(p); }
+  /* what came in on each upload link: the names are opened here with the link's key */
+  async function loadUploads() {
+    var ls = links(); if (!ls.length) return;
+    for (var i = 0; i < ls.length; i++) {
+      var r = ls[i], ul = document.querySelector('[data-ups="' + r.d.lid + '"]'); if (!ul) continue;
+      try {
+        var w = await linkIn(r), card = ul.closest('.t-upl'), cnt = card && card.querySelector('.t-upcount'), acts = document.querySelector('[data-upacts="' + r.d.lid + '"]'), live = r.d.exp > Date.now() && !r.d.off;
+        if (!w.length && !live) { if (card) card.remove(); upEmpty(); continue; }   /* an old link with nothing waiting is gone */
+        if (cnt) cnt.textContent = w.length ? L(w.length + ' waiting', w.length + ' venter') : '';
+        var groups = {}, order = []; w.forEach(function (um) { var g = um.b || um.fid; if (!groups[g]) { groups[g] = []; order.push(g); } groups[g].push(um); });
+        ul.innerHTML = order.length ? order.map(function (g) { var l = groups[g], m0 = l[0];
+          return '<li class="t-upb"><div class="t-upbh"><b>' + esc(m0.who || L('Someone with the link', 'Noen med lenken')) + '</b><span class="t-small">' + esc(fmtTime(m0.at)) + '</span></div>' + (m0.msg ? '<p class="t-prevmsg">' + esc(m0.msg) + '</p>' : '') +
+            '<ul class="t-list">' + l.map(function (x) { return '<li class="t-uprow"><button class="t-row" type="button" data-act="upopen" data-fid="' + esc(x.fid) + '"><span class="grow"><span>' + esc(x.name) + '</span><small>' + esc(fsize(x.size)) + '</small></span></button>' +
+              '<button class="t-icon t-icsm" type="button" data-act="upopen" data-fid="' + esc(x.fid) + '" aria-label="' + esc(L('Show ', 'Vis ') + x.name) + '" title="' + esc(L('Show', 'Vis')) + '">' + ic('eye') + '</button><button class="t-icon t-icsm" type="button" data-act="updl1" data-fid="' + esc(x.fid) + '" aria-label="' + esc(L('Download ', 'Last ned ') + x.name) + '" title="' + esc(L('Download', 'Last ned')) + '">' + ic('dl') + '</button></li>'; }).join('') + '</ul></li>'; }).join('')
+          : '<li class="t-small">' + esc(L('Nothing waiting.', 'Ingenting venter.')) + '</li>';
+        if (acts) { acts.hidden = !w.length || rank() < 1; acts.innerHTML = '<div class="t-btns"><button class="t-btn" type="button" data-act="upren" data-lid="' + esc(r.d.lid) + '">' + L('Name and download', 'Gi navn og last ned') + '</button><button class="t-btn ghost" type="button" data-act="upproj" data-lid="' + esc(r.d.lid) + '">' + L('Put in a project', 'Legg i prosjekt') + '</button></div><button class="t-btn sm ghost t-upall" type="button" data-act="upzip" data-lid="' + esc(r.d.lid) + '">' + ic('dl') + L('Download all as they are', 'Last ned alle som de er') + '</button>'; }
+        var wb = card && card.querySelector('[data-act=upwipe]'); if (wb) wb.hidden = !w.length;
+      } catch (x) { ul.innerHTML = '<li class="t-small">' + esc(failMsg(x)) + '</li>'; }
+    }
+  }
+  /* a link without a project gets one: its files (and anything sent later) go into that project's Levering when it opens */
+  async function linkToProject(lid, pid) { var lr = links().filter(function (x) { return x.d.lid === lid; })[0]; if (!lr || !pid) return; if (!(await putRec('upl', lr.id, Object.assign({}, lr.d, { pid: pid }), undefined, gOfPid(pid) || undefined))) return; closeSheet(true); S.dtab = 'doc'; location.hash = '#dc=' + pid; draw(); }
+  /* the files on a link that nobody has taken yet – their names opened with the link's key */
+  async function linkIn(r) {
+    if (!r || !r.d || !r.d.key) return [];
+    var j = await api('uploads?lid=' + r.d.lid), key = await C.importKey('raw', ub64(r.d.key), 'AES-GCM', false, ['decrypt']), out = [];
+    S.upMeta = S.upMeta || {};
+    for (var k = 0; k < j.files.length; k++) { var u = j.files[k], meta = null; if (u.kept) continue;
+      try { meta = JSON.parse(TD.decode(await C.decrypt({ name: 'AES-GCM', iv: ub64(u.name.iv), additionalData: TE.encode(r.d.lid + '|' + u.fid + '|name') }, key, ub64(u.name.ct)))); } catch (x) { meta = { name: L('(could not be read)', '(kunne ikke leses)') }; }
+      out.push(S.upMeta[u.fid] = { fid: u.fid, n: u.n, name: String(meta.name || 'file').slice(0, 160), type: meta.type || '', size: meta.size || u.size, lid: r.d.lid, k: r.d.key, pid: r.d.pid, from: r.d.lid, who: String(meta.who || '').slice(0, 120), msg: String(meta.msg || '').slice(0, 1000), at: u.t, b: meta.b }); }
+    return out.sort(function (a, b) { return b.at - a.at; });
+  }
+  /* the files themselves, ready for Documents (each knows its link, so the link's copy can go once it is safe elsewhere) */
+  async function linkFiles(r) { var w = await linkIn(r), out = []; for (var i = 0; i < w.length; i++) { try { var f = await getFile(w[i]); f._upf = w[i].fid; f._uplid = w[i].lid; f._who = w[i].who; out.push(f); } catch (x) {} } return out; }
+  function upDone(lid, fids) { if (rank() < 1 || !lid || !fids || !fids.length) return Promise.resolve(); return api('uprm', { method: 'POST', body: { lid: lid, fids: fids } }).then(function () { if (S.dtab === 'files') draw(); }).catch(function () {}); }
+  /* a deleted project's links close (after the Undo time) – the contractor then sees that the link has run out */
+  async function linksOff(pid) { var L0 = list('upl').filter(function (r) { return r.d && r.d.pid === pid && !r.d.off; }); for (var i = 0; i < L0.length; i++) { var lo = L0[i]; try { await api('uplink?lid=' + lo.d.lid, { method: 'DELETE' }); await putRec('upl', lo.id, Object.assign({}, lo.d, { off: 1 })); } catch (x) {} } }
+
+  /* keep files from an upload link in the project's shared files – and tell the sender they were received */
+  async function keepUploads(fids) {
+    var done = [], lid = '';
+    for (var i = 0; i < fids.length; i++) { var uk = (S.upMeta || {})[fids[i]]; if (!uk) continue; lid = uk.lid; if (await putRec('file', 'fl' + uk.fid.slice(0, 20), uk, L('File: ', 'Fil: ') + uk.name, gOfPid(uk.pid))) done.push(uk.fid); }
+    if (done.length) { api('upkept', { method: 'POST', body: { lid: lid, fids: done } }).catch(function () {}); toast(L(done.length === 1 ? 'Kept in the project files' : done.length + ' files kept in the project files', done.length === 1 ? 'Lagt i prosjektfilene' : done.length + ' filer lagt i prosjektfilene')); draw(); }
+  }
+  /* the contractor's live list (2026-11-21, JP): for every open upload link on a project, what is still missing or
+     sent back – code, document type, planned name, due date – encrypted with that link's key (only someone with the
+     link can read it) and sent when it changes. The upload page shows it. */
+  function needsFor(pid) {
+    var p = (docRO().dctl || []).filter(function (x) { return x.id === pid; })[0]; if (!p) return null;
+    var out = [];
+    (p.lines || []).forEach(function (l) {
+      var st = l.st || 'missing'; if (['missing', 'rej', 'cmt'].indexOf(st) < 0) return;
+      out.push({ c: String(l.code || '').slice(0, 12), s: String(l.sys || '').slice(0, 80), t: String(l.type || l.name || '').slice(0, 60), p: String(l.planned || '').slice(0, 120), st: st, due: String(l.due || '').slice(0, 10) });
+    });
+    return out.slice(0, 600);
+  }
+  async function pushNeeds() {
+    if (!S.me || !S.me.member || S.me.member.role === 'read') return;   /* only those who may write; the server checks too */
+    var L0 = links().filter(function (r) { return r.d && r.d.pid && r.d.key && !r.d.off && r.d.exp > Date.now(); });
+    for (var i = 0; i < L0.length; i++) {
+      var d = L0[i].d, items = needsFor(d.pid); if (!items) continue;
+      var body = JSON.stringify({ v: 1, items: items }), mark = 'team.needs.' + d.lid, h = body.length + ':' + body.split('').reduce(function (a, c) { return (a * 31 + c.charCodeAt(0)) | 0; }, 7);
+      try { if (localStorage.getItem(mark) === h) continue; } catch (e) {}
+      try {
+        var k = await C.importKey('raw', ub64(d.key), 'AES-GCM', false, ['encrypt']), iv = rnd(12);
+        var ct = await C.encrypt({ name: 'AES-GCM', iv: iv, additionalData: TE.encode(d.lid + '|needs') }, k, TE.encode(body));
+        await api('upneeds', { method: 'POST', body: { lid: d.lid, iv: b64(iv), ct: b64(ct) } });
+        try { localStorage.setItem(mark, h); } catch (e) {}
+      } catch (e) { /* read-only members, or offline: the next draw tries again */ }
+    }
+  }
+  window.__pushNeeds = pushNeeds;
+  window.__teamSendFile = function (f, pid) { return sendFile(f, pid || '').then(function (r) { draw(); return r; }); };   /* tests only: Opplastinger has no Add files any more – the file storage is still tested through this */
+  /* remind the contractor (2026-11-21, JP): on a live link with a project, what is late (deadline passed, still missing or
+     sent back) is counted on the card, and "Remind" makes a short message with those items and the link – shared from the
+     phone (Mail, SMS, Teams …) or copied. Nothing is sent by the server. */
+  function today0() { var d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+  function lateOf(pid) { var n = needsFor(pid) || [], t = today0(); return { all: n, late: n.filter(function (x) { return x.due && x.due < t && (x.st === 'missing' || x.st === 'rej'); }) }; }
+  function lateLine(r) { if (!r.d.pid) return ''; var o = lateOf(r.d.pid); return o.late.length ? '<p class="t-small t-late">' + esc(L(o.late.length === 1 ? '1 item is late' : o.late.length + ' items are late', o.late.length === 1 ? '1 dokument er forsinket' : o.late.length + ' dokumenter er forsinket')) + '</p>' : ''; }
+  function remindBtn(r) {
+    if (!r.d.pid || rank() < 1) return ''; var o = lateOf(r.d.pid); if (!o.all.length) return '';
+    return '<button class="t-btn sm" type="button" data-act="upremind" data-id="' + esc(r.id) + '">' + esc(o.late.length ? L('Remind about the late ones', 'Påminn om de forsinkede') : L('Remind about what is missing', 'Påminn om det som mangler')) + '</button>';
+  }
+  function fmtDue(s) { var m = String(s || '').match(/^(\d{4})-(\d{2})-(\d{2})$/); return m ? m[3] + '.' + m[2] + '.' + m[1] : ''; }
+  function remindText(d) {
+    var o = lateOf(d.pid), use = (o.late.length ? o.late : o.all).slice(0, 40), more = (o.late.length ? o.late : o.all).length - use.length, pn = projName(d.pid) || '';
+    var line = function (x) { return '– ' + [x.c, x.t || x.s].filter(Boolean).join(' ') + (x.st === 'rej' ? L(' (sent back – needs a new version)', ' (sendt i retur – trenger ny versjon)') : '') + (x.due ? L(' – deadline ', ' – frist ') + fmtDue(x.due) : ''); };
+    return [L('Hi!', 'Hei!'), '', (o.late.length ? L('A reminder about documentation for ' + pn + ' that is past its deadline:', 'En påminnelse om FDV-dokumentasjon for ' + pn + ' som har passert fristen:') : L('A reminder about what is still missing for ' + pn + ':', 'En påminnelse om det som fortsatt mangler for ' + pn + ':')), '']
+      .concat(use.map(line), more > 0 ? [L('… and ' + more + ' more – see the list on the page.', '… og ' + more + ' til – se listen på siden.')] : [], ['', L('Send the files here (the page shows the whole list):', 'Send filene her (siden viser hele listen):'), linkUrl(d), '', L('Thanks!', 'Takk!')]).join('\n');
+  }
+  function linkUrl(d) { return location.origin + '/upload/#' + S.tid + '.' + d.lid + '.' + d.key + '.' + encodeURIComponent(projName(d.pid) || d.label || ''); }
+  function uplinkSheet() {
+    openSheet('<h2>' + L('Upload link for a contractor', 'Opplastingslenke til en entreprenør') + '</h2><p class="t-small">' + L('Anyone with the link can send files to the project – no account needed. The files are encrypted in their browser; only the team can open them. Nobody can see what is already there.', 'Alle med lenken kan sende filer til prosjektet – uten konto. Filene krypteres i nettleseren deres; bare teamet kan åpne dem. Ingen kan se det som allerede ligger der.') + '</p>' +
+      '<form class="t-form" data-form="uplink"><label class="t-lbl">' + L('Project', 'Prosjekt') + projPick('pid', S.fproj) + '</label><label class="t-lbl">' + L('Works for', 'Virker i') + '<select name="days"><option value="7">' + L('1 week', '1 uke') + '</option><option value="14" selected>' + L('2 weeks', '2 uker') + '</option><option value="30">' + L('30 days', '30 dager') + '</option><option value="60">' + L('60 days', '60 dager') + '</option></select></label>' +
+      '<p class="t-err" id="err"></p><button class="t-btn wide" type="submit">' + L('Make the link', 'Lag lenken') + '</button><button class="t-btn ghost wide" type="button" data-act="close">' + L('Cancel', 'Avbryt') + '</button></form>');
+  }
+  async function onUpNew(f) { var nm = f.name.value.trim(); if (!nm) { f.name.focus(); return; } await docsReady(); var pid = window.DocTools && window.DocTools.newProject(nm); if (pid) await linkToProject(f.dataset.lid, pid); }
+  async function onUplink(f) {
+    busy(f, true);
+    try {
+      var lid = hexId(8), kraw = new Uint8Array(await C.exportKey('raw', await C.generateKey(AES, true, ['encrypt', 'decrypt']))), key = b64(kraw).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      var lg = gOfPid(f.pid.value) || undefined;   /* the link follows its project's access (audit 2026-11-29) */
+      var j = await api('uplink', { method: 'POST', body: { lid: lid, days: +f.days.value, g: lg } }), d = { lid: lid, key: key, pid: f.pid.value, label: projName(f.pid.value), exp: j.exp };
+      if (!(await putRec('upl', 'ul' + lid, d, L('Upload link: ', 'Opplastingslenke: ') + (d.label || ''), lg))) { busy(f, false); return; }
+      var url = linkUrl(d);
+      openSheet('<h2>' + L('The link', 'Lenken') + '</h2><p class="t-small">' + L('Send it to the contractor. It works until ', 'Send den til entreprenøren. Den virker til ') + esc(fmtTime(d.exp)) + '.</p><input class="t-in" id="invLink" readonly value="' + esc(url) + '">' +
+        '<button class="t-btn wide" type="button" data-act="copyInvite">' + L('Copy', 'Kopier') + '</button>' + (navigator.share ? '<button class="t-btn ghost wide" type="button" data-act="shareInvite">' + L('Share', 'Del') + '</button>' : '') + '<button class="t-btn ghost wide" type="button" data-act="close">' + L('Done', 'Ferdig') + '</button>');
+    } catch (x) { setErr(failMsg(x)); busy(f, false); }
+  }
+
+  /* ---------- push when Team is closed (Settings): only "someone changed something" – never what was written ---------- */
+  function pushOn() { try { return localStorage.getItem('team.push.' + S.tid) === '1'; } catch (e) { return false; } }
+  function swReg() { return 'serviceWorker' in navigator ? navigator.serviceWorker.register('/sw.js').then(function () { return navigator.serviceWorker.ready; }) : Promise.reject(new Error('sw')); }
+  async function setPush(on) {
+    try {
+      var reg = await swReg();
+      if (!on) { var s0 = await reg.pushManager.getSubscription(); if (s0) await api('push', { method: 'POST', body: { endpoint: s0.endpoint, on: false } }); localStorage.removeItem('team.push.' + S.tid); toast(L('Push is off for this team on this device', 'Push er av for dette teamet på denne enheten')); return; }
+      if (!window.Notification || !reg.pushManager) throw new Error('none');
+      if (Notification.permission !== 'granted' && (await Notification.requestPermission()) !== 'granted') { toast(L('Notifications are not allowed in this browser', 'Varsler er ikke tillatt i denne nettleseren')); return; }
+      var k = (await api('push')).key, sub = await reg.pushManager.getSubscription();
+      if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: ub64(k) });
+      await api('push', { method: 'POST', body: { sub: sub.toJSON(), on: true } });
+      localStorage.setItem('team.push.' + S.tid, '1'); toast(L('Push is on – you hear about changes when Team is closed', 'Push er på – du får beskjed om endringer når Team er lukket'));
+    } catch (x) { toast(x && x.status ? failMsg(x) : L('This browser cannot get push notifications. On iPhone: add Team to the Home Screen first.', 'Denne nettleseren kan ikke få push-varsler. På iPhone: legg Team til på Hjem-skjermen først.')); }
+  }
+
+  /* ---------- the overview: all projects at a glance, and the week in short ---------- */
+  /* the projects at a glance (JP 2026-11-16 20:36 "needs to be better to visualize"): a card per project – name and what tells the
+     same names apart, the share approved as a big number, one bar split by status, and the counts behind it */
+  function projectsCard() {
+    var ps = docRO().dctl || []; if (!ps.length) return '';
+    var SEG = [['ok', L('approved', 'godkjent')], ['cmt', L('approved with comments', 'godkjent med merknad')], ['recv', L('to check', 'til kontroll')], ['rej', L('not approved', 'ikke godkjent')], ['missing', L('missing', 'mangler')]];
+    var nmN = {}; ps.forEach(function (p) { var n = String(p.name || '').trim().toLowerCase(); nmN[n] = (nmN[n] || 0) + 1; });   /* two with one name: the day each was made tells them apart (JP 2026-11-28 live check) */
+    return '<p class="t-h"><span>' + L('Projects', 'Prosjekter') + '</span><span>' + ps.length + '</span></p><div class="t-projs">' + ps.map(function (p) {
+      var all = p.lines || [], ls = all.filter(function (l) { return l.st !== 'na'; }), c = { ok: 0, cmt: 0, recv: 0, rej: 0, missing: 0 };
+      ls.forEach(function (l) { c[c[l.st] != null ? l.st : 'missing']++; });
+      var done = c.ok + c.cmt, pct = ls.length ? Math.round(done / ls.length * 100) : 0, due = p.due || p.deadline || '', late = due && due < today() && done < ls.length;
+      var sub = [p.no, p.trade || p.type, p.site || p.addr, p.who, nmN[String(p.name || '').trim().toLowerCase()] > 1 && p.made ? L('made ', 'laget ') + fmtDate(String(p.made).slice(0, 10)) + (ps.some(function (q) { return q !== p && String(q.name || '').trim().toLowerCase() === String(p.name || '').trim().toLowerCase() && String(q.made || '').slice(0, 10) === String(p.made).slice(0, 10); }) ? ' ' + new Date(p.made).toTimeString().slice(0, 5) : '') : ''].filter(Boolean).join(' · ');
+      var bar = ls.length ? '<span class="t-pbar" role="img" aria-label="' + esc(SEG.filter(function (g) { return c[g[0]]; }).map(function (g) { return c[g[0]] + ' ' + g[1]; }).join(', ')) + '">' + SEG.map(function (g) { return c[g[0]] ? '<i class="s-' + g[0] + '" style="flex:' + c[g[0]] + '"></i>' : ''; }).join('') + '</span>' : '';
+      var keys = ls.length ? '<span class="t-pkeys">' + SEG.filter(function (g) { return c[g[0]]; }).map(function (g) { return '<span><i class="s-' + g[0] + '"></i><b class="t-num">' + c[g[0]] + '</b> ' + g[1] + '</span>'; }).join('') + (all.length > ls.length ? '<span><i class="s-na"></i><b class="t-num">' + (all.length - ls.length) + '</b> ' + L('not relevant', 'ikke relevant') + '</span>' : '') + '</span>' : '<span class="t-small">' + L('No document plan yet', 'Ingen dokumentplan ennå') + '</span>';
+      return '<a class="t-proj" href="#dc=' + esc(p.id) + '"><span class="t-ptop"><span class="grow"><b>' + esc(p.name) + '</b>' + (sub ? '<small>' + esc(sub) + '</small>' : '') + '</span>' +
+        (ls.length ? '<span class="t-pbig' + (pct === 100 ? ' all' : '') + '"><b class="t-num">' + pct + ' %</b><small>' + L(done + ' of ' + ls.length + ' approved', done + ' av ' + ls.length + ' godkjent') + '</small></span>' : '') + '</span>' + bar + keys +
+        (due ? '<span class="t-pdue' + (late ? ' t-warn' : '') + '">' + esc((late ? L('Overdue ', 'Forfalt ') : L('Due ', 'Frist ')) + fmtDate(due)) + '</span>' : '') + '</a>';
+    }).join('') + '</div>';
+  }
+
+
+  /* ---------- clocking in and out (Phase G, JP 2026-11-15) ----------
+     Admins turn it on for the whole team and can switch it off person by person (record cfgclock, kind cfg – only
+     admins may save it, the server checks). Each clock-in is a clk record of your own (start, end, project), encrypted
+     like the rest; you only change your own. It shows on Overview as a card with the running time and this week's hours;
+     admins see everyone's week on the Team tab. */
+  /* the three Documents tabs can be switched off for the whole team by an admin (JP 2026-11-19 21:42); all three off = no Documents in the menu */
+  var DTABS = [['doc', 'Projects', 'Prosjekter'],   /* the page is already called Documentation (live review 2026-11-25) */ ['insp', 'Inspections', 'Befaringer'], ['files', 'Uploads', 'Opplastinger']];
+  function dtabsOff() { var r = (S.recs || {}).cfgdoctabs; var d = r && !r.del && r.d ? r.d : {}; return Array.isArray(d.off) ? d.off.filter(function (x) { return /^(doc|insp|files)$/.test(x); }) : []; }
+  function dtabsOn() { var off = dtabsOff(); return DTABS.filter(function (t) { return off.indexOf(t[0]) < 0; }); }
+  async function dtabsSet(key, on) { var off = dtabsOff().filter(function (x) { return x !== key; }); if (!on) off.push(key); if (await putRec('cfg', 'cfgdoctabs', { off: off }, L('Documents tabs', 'Faner i Dokumenter'))) { if (S.sheet) settingsSheet(); draw(); } }
+  function dtabsAdmin() {
+    if (rank() < 3) return '';
+    var off = dtabsOff();
+    return '<p class="t-h">' + L('Documentation', 'Dokumentasjon') + '</p>' + DTABS.map(function (t) { var on = off.indexOf(t[0]) < 0; return '<label class="t-switch"><span><b>' + L(t[1], t[2]) + '</b><small>' + (on ? L('On for everyone in the team', 'På for alle i teamet') : L('Off – nobody sees this tab', 'Av – ingen ser denne fanen')) + '</small></span><input type="checkbox" data-dtoff="' + t[0] + '"' + (on ? ' checked' : '') + '></label>'; }).join('') +
+      (off.length === 3 ? '<p class="t-small">' + L('All three are off, so Documents is gone from the menu.', 'Alle tre er av, så Dokumenter er borte fra menyen.') + '</p>' : '');
+  }
+  function clockCfg() { var r = S.recs.cfgclock; var d = r && !r.del && r.d ? r.d : {}; return { on: !!d.on, off: Array.isArray(d.off) ? d.off : [] }; }
+  function clockFor(em) { var c = clockCfg(); return c.on && c.off.indexOf(em) < 0; }
+  function clks(em) { return list('clk').filter(function (r) { return (r.d.who || r.by) === em; }); }
+  function clockRun(em) { return clks(em).filter(function (r) { return r.d.start && !r.d.end; }).sort(function (a, b) { return b.d.start - a.d.start; })[0] || null; }
+  function monday() { var d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return d.getTime(); }
+  function clockWeek(em) { var from = monday(), now = Date.now(); return clks(em).reduce(function (n, r) { var a = Math.max(r.d.start || 0, from), b = r.d.end || now; return b > a ? n + (b - a) : n; }, 0); }
+  function hm(ms) { var m = Math.max(0, Math.round(ms / 60000)); return Math.floor(m / 60) + ' t ' + String(m % 60).padStart(2, '0') + ' min'; }
+  function hmEn(ms) { var m = Math.max(0, Math.round(ms / 60000)); return Math.floor(m / 60) + ' h ' + String(m % 60).padStart(2, '0') + ' min'; }
+  function dur(ms) { return nb ? hm(ms) : hmEn(ms); }
+  function clockCard() {
+    if (!S.me || !clockFor(S.me.email)) return '';
+    var run = clockRun(S.me.email), wk = clockWeek(S.me.email);
+    var at = run ? new Date(run.d.start).toLocaleTimeString(nb ? 'nb-NO' : 'en-GB', { hour: '2-digit', minute: '2-digit' }) : '';
+    return '<div class="t-card t-clock' + (run ? ' on' : '') + '"><div class="t-clockrow"><span class="grow"><b>' + (run ? L('In since ', 'Inne siden ') + esc(at) : L('Not clocked in', 'Ikke stemplet inn')) + '</b>' +
+      '<small class="t-num">' + (run ? esc(dur(Date.now() - run.d.start)) + ' · ' : '') + esc(L('this week ', 'denne uka ') + dur(wk)) + '</small></span>' +
+      '<button class="t-btn' + (run ? ' ghost' : '') + '" type="button" data-act="' + (run ? 'clockOut' : 'clockIn') + '">' + (run ? L('Clock out', 'Stemple ut') : L('Clock in', 'Stemple inn')) + '</button></div>' + clockCmd() + '</div>';
+  }
+  /* your hours into cmd's flex time (2026-11-15, only for the owner – the one with cmd): finished clock-ins from the last 31
+     days go in the link's hash (date.in.out.id – no names, no projects; a hash never reaches a server); cmd asks before adding
+     and skips any it already has */
+  function clockLink(em) {
+    var from = Date.now() - 31 * 864e5, p2 = function (n) { return String(n).padStart(2, '0'); };
+    var l = clks(em).filter(function (r) { return r.d.start && r.d.end > r.d.start && r.d.start > from; }).sort(function (a, b) { return a.d.start - b.d.start; }).slice(-60).map(function (r) {
+      var a = new Date(r.d.start), b = new Date(r.d.end), sameDay = a.toDateString() === b.toDateString();
+      return a.getFullYear() + p2(a.getMonth() + 1) + p2(a.getDate()) + '.' + p2(a.getHours()) + p2(a.getMinutes()) + '.' + (sameDay ? p2(b.getHours()) + p2(b.getMinutes()) : '2359') + '.' + String(r.id).replace(/^clk/, '').replace(/[^0-9a-z]/gi, '').slice(-10).toLowerCase();
+    }).filter(function (x) { return !/\.(\d{4})\.\1\./.test(x) && /\.[0-9a-z]{4,}$/.test(x); });
+    if (!l.length) return '';
+    if (!TEAM_CMD) return ''; var base = TEAM_CMD;
+    return base + '/cmd/work/#teamhours=' + l.join(',');
+  }
+  function clockCmd() {
+    if (!S.me || !S.me.isOwner) return '';
+    var u = clockLink(S.me.email); if (!u) return '';
+    return '<a class="t-link t-clockcmd" href="' + esc(u) + '" target="_blank" rel="noopener">' + ic('cal') + L('Add to my flex time in cmd', 'Legg til i fleksitiden min i cmd') + '</a>';
+  }
+  setInterval(function () { if (S.me && S.me.member && S.tab && S.tab() === 'overview' && !S.sheet && !S.edit && !typing() && clockRun(S.me.email)) draw(); }, 60e3);   /* the running time on the card, once a minute */
+  async function clockIn() { if (clockRun(S.me.email)) return; var id = 'clk' + rid(); if (await putRec('clk', id, { who: S.me.email, start: Date.now(), end: 0 })) { draw(); toast(L('Clocked in', 'Stemplet inn')); } }
+  async function clockOut() { var r = clockRun(S.me.email); if (!r) return; if (await putRec('clk', r.id, Object.assign({}, r.d, { end: Date.now() }))) { draw(); toast(L('Clocked out · ', 'Stemplet ut · ') + dur(Date.now() - r.d.start)); } }
+  /* admins: the switch for the whole team and one per person */
+  /* the new project flow in Documentation (JP 2026-11-23): on for the whole team unless an admin turns it off (record cfgprojflow, kind cfg) */
+  function flowCfgOn() { var r = S.recs.cfgprojflow; return !(r && !r.del && r.d && r.d.on === false); }
+  function flowAdmin() {
+    if (rank() < 3) return '';
+    var on = flowCfgOn();
+    return '<label class="t-switch"><span><b>' + L('New project flow', 'Ny prosjektflyt') + '</b><small>' + (on ? L('On – projects go Requirements → Document plan → Delivery → Comparison → Final check.', 'På – prosjektene går Krav → Dokumentplan → Levering → Sammenligning → Sluttkontroll.') : L('Off – projects show the old view (Requirements, Received, Report).', 'Av – prosjektene viser den gamle visningen (Krav, Mottak, Rapport).')) + '</small></span><input type="checkbox" data-flowteam' + (on ? ' checked' : '') + '></label>';
+  }
+  async function flowSet(on) { if (await putRec('cfg', 'cfgprojflow', { on: !!on }, L('Project flow', 'Prosjektflyt'))) { if (S.sheet) settingsSheet(); draw(); } }
+  /* ---------- lock after a while without use (JP 2026-11-25 22:01) ----------
+     An admin picks per team how long a device may sit unused before the Team passcode is needed again (cfg record cfgidlelock,
+     kind cfg – only admins write it, checked by the Worker). Each device keeps the choice and the time it was last used in
+     localStorage per team; past the limit it forgets its keys for that team (kclear) and shows the unlock screen. "Never" is
+     how it always was: the device remembers the passcode. */
+  var LOCKS = [[0, 'Never', 'Aldri'], [15, '15 minutes', '15 minutter'], [60, '1 hour', '1 time'], [240, '4 hours', '4 timer'], [480, '8 hours', '8 timer'], [1440, '1 day', '1 dag'], [10080, '7 days', '7 dager']];
+  function lockMin() { var r = S.recs && S.recs.cfgidlelock; if (r && !r.del && r.d) return Math.max(0, +r.d.m || 0); try { return +localStorage.getItem('team.idle.' + S.tid) || 0; } catch (e) { return 0; } }
+  function lockKeep() { try { localStorage.setItem('team.idle.' + S.tid, String(lockMin())); } catch (e) {} }
+  var actAt = 0;
+  function usedNow() { var n = Date.now(); if (n - actAt < 20000 || !S.unlocked) return; actAt = n; try { localStorage.setItem('team.act.' + S.tid, String(n)); } catch (e) {} }
+  function idleOver() { var m = 0, a = 0; try { m = +localStorage.getItem('team.idle.' + S.tid) || 0; a = +localStorage.getItem('team.act.' + S.tid) || 0; } catch (e) {} return m > 0 && a > 0 && Date.now() - a > m * 60000 ? m : 0; }
+  async function lockIdle() { var m = idleOver(); if (!m || !S.unlocked) return; S.unlocked = false; S.lockedAfter = m; try { await kclear(); } catch (e) {} if (S.sheet) closeSheet(); stopPoll(); screenUnlock(); }
+  ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach(function (ev) { document.addEventListener(ev, usedNow, { passive: true, capture: true }); });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) lockIdle(); });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden && S.unlocked && Date.now() - RQ.at > 60000) loadRq(); });   /* someone may have asked to join meanwhile */
+  setInterval(lockIdle, 30000);
+  function lockAdmin() {
+    if (rank() < 3) return '';
+    var m = lockMin();
+    return '<p class="t-h">' + L('Passcode', 'Kode') + '</p><div class="t-setrow"><span><b>' + L('Ask for the passcode again after', 'Be om koden igjen etter') + '</b><small>' + L('How long a device can sit unused before the Team passcode is needed again. For everyone in this team.', 'Hvor lenge en enhet kan stå ubrukt før Team-koden trengs igjen. For alle i dette teamet.') + '</small></span>' +
+      '<select data-lockmin aria-label="' + esc(L('Ask for the passcode again after', 'Be om koden igjen etter')) + '">' + LOCKS.map(function (o) { return '<option value="' + o[0] + '"' + (o[0] === m ? ' selected' : '') + '>' + L(o[1], o[2]) + '</option>'; }).join('') + '</select></div>';
+  }
+  async function lockSet(m) { if (await putRec('cfg', 'cfgidlelock', { m: m }, L('Passcode lock', 'Kodelås'))) { try { localStorage.setItem('team.idle.' + S.tid, String(m)); } catch (e) {} if (S.sheet) settingsSheet(); toast(L('Saved for everyone in the team', 'Lagret for alle i teamet')); } }
+  function clockAdmin() {
+    if (rank() < 3) return '';
+    var c = clockCfg();
+    return '<p class="t-h">' + L('Clocking in', 'Stempling') + '</p>' +
+      '<label class="t-switch"><span><b>' + L('Clock in and out for the team', 'Stemple inn og ut for teamet') + '</b><small>' + (c.on ? L('On – choose below who can clock in.', 'På – velg under hvem som kan stemple.') : L('Off – nobody in the team sees the button.', 'Av – ingen i teamet ser knappen.')) + '</small></span><input type="checkbox" data-clockteam' + (c.on ? ' checked' : '') + '></label>' +
+      (c.on ? '<ul class="t-list t-clockppl">' + S.members.map(function (m) { var on = c.off.indexOf(m.email) < 0; return '<li><label class="t-switch t-inline"><span><b>' + esc(m.email === S.me.email ? L('You', 'Deg') : m.name) + '</b><small>' + esc(roleName(m.role)) + '</small></span><input type="checkbox" data-clockm="' + esc(m.email) + '"' + (on ? ' checked' : '') + ' aria-label="' + esc(L('Clocking for ', 'Stempling for ') + m.name) + '"></label></li>'; }).join('') + '</ul>' : '');
+  }
+  async function clockSet(patch) { var c = clockCfg(), d = { on: 'on' in patch ? patch.on : c.on, off: c.off.slice() }; if (patch.who) { var i = d.off.indexOf(patch.who); if (patch.allow && i > -1) d.off.splice(i, 1); if (!patch.allow && i < 0) d.off.push(patch.who); } if (await putRec('cfg', 'cfgclock', d, L('Clocking settings', 'Stempling'))) { if (S.sheet) settingsSheet(); draw(); } }
+  /* admins: everyone's hours this week (Team tab) */
+  function clockTeamCard() {
+    if (rank() < 3 || !clockCfg().on) return '';
+    var rows = S.members.filter(function (m) { return clockFor(m.email); }).map(function (m) { return { m: m, wk: clockWeek(m.email), run: clockRun(m.email) }; });
+    if (!rows.length) return '';
+    return '<p class="t-h">' + L('Hours this week', 'Timer denne uka') + '</p><div class="t-card"><ul class="t-list t-hours">' + rows.map(function (x) { return '<li><span class="grow">' + esc(x.m.email === S.me.email ? L('You', 'Deg') : x.m.name) + (x.run ? ' <span class="t-tag ok">' + L('in', 'inne') + '</span>' : '') + '</span><b class="t-num">' + esc(dur(x.wk)) + '</b></li>'; }).join('') + '</ul></div>';
+  }
+
+  /* ---------- starting without signal: what was here last (still encrypted) is kept on this device ---------- */
+  function saveCache() {
+    clearTimeout(saveCache.t); saveCache.t = setTimeout(function () {
+      var raw = []; for (var id in S.raw) raw.push(S.raw[id]);
+      kset('cache', { f: 2, acc: accStamp(), full: S.fullAt || 0, me: S.me, teams: S.teams, seq: S.seq, raw: raw, members: S.members.map(function (m) { return { email: m.email, name: m.name, role: m.role }; }), at: Date.now() }).catch(function () {});
+    }, 800);
+  }
+
+  /* ---------- sheets ---------- */
+  function openSheet(html, cls) {
+    var fromSet = cls !== 'set' && !!(S.sheet && (S.sheet.querySelector('.t-settabs') || S.sheet.__ret));   /* opened from Settings (a person, an invite): closing it goes back there */
+    closeSheet(true);
+    var bg = document.createElement('div'); bg.className = 't-sheetbg'; bg.innerHTML = '<div class="t-sheet' + (cls ? ' t-sheet-' + cls : '') + '" role="dialog" aria-modal="true">' + html + '</div>';
+    document.body.appendChild(bg); S.sheet = bg; bg.__ret = fromSet;
+    var f = bg.querySelector('input:not([readonly]), select'); if (f && !/Mobi/.test(navigator.userAgent)) f.focus();
+  }
+  /* your teams: each one is separate – switching opens it (unlocked once per device, like the first) */
+  function teamsSheet() {
+    var ts = S.teams.filter(function (t) { return t.role || t.ready; });
+    openSheet('<h2>' + L('Your teams', 'Teamene dine') + '</h2><ul class="t-list t-teams">' + ts.map(function (t) {
+      var sub = t.role === 'pending' ? L('Waiting for approval', 'Venter på godkjenning') : t.role ? roleName(t.role) : L('Not set up yet', 'Ikke satt opp ennå');
+      return '<li><button class="t-row" type="button" data-act="goTeam" data-id="' + esc(t.id) + '"><span class="grow"><span>' + esc(t.name || L('New team', 'Nytt team')) + '</span><small>' + esc(sub) + '</small></span>' + (t.id === S.tid && document.querySelector('.t-tabs') ? '<span class="t-chip">' + L('Open', 'Åpen') + '</span>' : '') + '</button></li>';
+    }).join('') + '</ul>' + (S.me.isOwner ? '<button class="t-btn wide" type="button" data-act="newTeam">' + ic('plus') + ' ' + L('New team', 'Nytt team') + '</button>' : '') +
+      '<button class="t-btn ghost wide" type="button" data-act="close">' + L('Close', 'Lukk') + '</button>');
+  }
+  function closeSheet(keep) { if (S.sheet) { var ret = S.sheet.__ret; S.sheet.remove(); S.sheet = null; if (!keep && ret) return settingsSheet(); if (!keep && S.stale) draw(); } }
+
+  /* ---------- one place for clicks and forms ---------- */
+  document.addEventListener('click', async function (e) {
+    var t = e.target.closest('[data-act], [data-go], [data-filter], [data-dtab]');
+    if (!t) { if (S.sheet && e.target === S.sheet) closeSheet(); return; }
+    if (t.dataset.go) { e.preventDefault(); location.hash = '#' + t.dataset.go; return; }
+    if (t.dataset.filter) { S.afilter = t.dataset.filter; draw(); return; }
+    if (t.dataset.dtab) { S.dtab = t.dataset.dtab; showDtab(); return; }
+    var a = t.dataset.act;
+    if (a === 'reload') return location.reload();
+    if (a === 'close') return closeSheet();
+    if (a === 'settings') return settingsSheet();
+    if (a === 'signout') { e.preventDefault(); return signOut(); }
+    if (a === 'signin') { location.href = '/?signin=' + Date.now() + location.hash; return; }
+    if (a === 'dcImportPick') { var fi = document.querySelector('input[data-dcimport]'); if (fi) fi.click(); return; }
+    if (a === 'settab') { S.setTab = t.dataset.settab; settingsSheet(); return; }
+    if (a === 'pal') { if (rank() < 3) return; var pid = t.dataset.pal; if (await putRec('cfg', 'cfgpalette', { p: pid }, L('Team colours', 'Teamets farger'))) { palSync(); if (S.sheet) settingsSheet(); draw(); } return; }
+    if (a === 'clockIn') return clockIn();
+    if (a === 'clockOut') return clockOut();
+    if (a === 'teams') return teamsSheet();
+    if (a === 'inspPdf') { var ir = S.recs[t.dataset.id]; if (!ir || !ir.d) return; docsReady(); docsP.then(function () { return window.PagedPdf.html(ir.d.html, [ir.d.name, S.me.team.name].join('  ·  '), (ir.d.no ? ir.d.no + ' ' : '') + ir.d.name + '.pdf'); }).then(function (f2) { window.PagedPdf.share(f2); }, function () { toast(L('The PDF could not be made.', 'PDF-en kunne ikke lages.')); }); return; }
+    if (a === 'uplink') return uplinkSheet();
+    if (a === 'accsave') { t.disabled = true; try { await saveAccess(); } catch (e2) { t.disabled = false; toast(failMsg(e2)); } return; }
+    if (a === 'accstd') { if (S.accEdit) { S.accEdit.m = {}; S.accOpen = true; draw(); } return; }
+    if (a === 'fopen') { var fr = S.recs[t.dataset.id]; if (fr && fr.d) openFile(fr.d); return; }
+    if (a === 'fdel') { var fd = S.recs[t.dataset.id]; if (!fd || !(await sure(L('Delete this file for everyone?', 'Slette denne filen for alle?')))) return; if (await delRec(t.dataset.id, L('File: ', 'Fil: ') + (fd.d ? fd.d.name : ''))) draw(); return; }
+    if (a === 'upopen') { var um = (S.upMeta || {})[t.dataset.fid]; if (um) openFile(um); return; }
+    if (a === 'updl1') { var u1 = (S.upMeta || {})[t.dataset.fid]; if (!u1) return; t.disabled = true; try { saveFile(await getFile(u1)); } catch (x) { toast(failMsg(x)); } t.disabled = false; return; }   /* one file, as it is – it stays on the card until you name, move or delete it */
+    if (a === 'upwipe') { var lw = S.recs[t.dataset.id]; if (!lw || !lw.d || !(await sure(L('Delete the files that came in on this link? They are not in any project.', 'Slette filene som kom inn med denne lenken? De ligger ikke i noe prosjekt.')))) return;
+      var wl = lw.d.lid; S.upWipe = S.upWipe || {}; S.upWipe[wl] = setTimeout(function () { delete S.upWipe[wl]; api('uprm', { method: 'POST', body: { lid: wl, all: true } }).then(function () { draw(); }, function (x) { toast(failMsg(x)); draw(); }); }, 8500);   /* deleted for real only after the Undo time */
+      draw(); undoToast(L('The files are deleted', 'Filene er slettet'), function () { clearTimeout(S.upWipe[wl]); delete S.upWipe[wl]; draw(); }); return; }
+    if (a === 'upkeep') { t.disabled = true; await keepUploads([t.dataset.fid]); return; }
+    /* a link without a project (JP 2026-11-24 22:51): rename and download, put in a project, or download as they are – then they are gone here */
+    if (a === 'upren') { var urn = links().filter(function (x) { return x.d.lid === t.dataset.lid; })[0]; if (!urn) return; t.disabled = true;
+      /* the naming popup opens at once, with "Fetching the files …" while they come (JP 2026-11-25 "each popup has a different opening time") */
+      try { var fetchP = linkFiles(urn); await docsReady(); var tries = 0; await new Promise(function (res) { (function go2() { if ((window.DocTools && window.DocTools.renHere) || ++tries > 60) return res(); setTimeout(go2, 100); })(); });
+        if (!window.DocTools || !window.DocTools.renHere) { toast(L('Could not open the naming – try again.', 'Klarte ikke å åpne navngivingen – prøv igjen.')); t.disabled = false; return; }
+        var gotP = fetchP.then(function (ufs) { if (!ufs.length) toast(L('Could not fetch the files – try again.', 'Klarte ikke å hente filene – prøv igjen.')); return ufs; });
+        t.disabled = false; await window.DocTools.renHere(gotP); } catch (x) { toast(failMsg(x)); } t.disabled = false; return; }
+    if (a === 'upzip') { var ur = links().filter(function (x) { return x.d.lid === t.dataset.lid; })[0]; if (!ur) return; t.disabled = true;
+      try { var ufs = await linkFiles(ur); await docsReady();
+        var parts = []; for (var ui = 0; ui < ufs.length; ui++) parts.push([ufs[ui].name, new Uint8Array(await ufs[ui].arrayBuffer())]);
+          saveFile(new File([window.DocTools.zip(parts)], (ur.d.label || L('Upload link', 'Opplastingslenke')).replace(/[\\/:*?"<>|]+/g, '-') + '.zip', { type: 'application/zip' })); await upDone(ur.d.lid, ufs.map(function (f) { return f._upf; })); draw();
+      } catch (x) { toast(failMsg(x)); } t.disabled = false; return; }
+    if (a === 'upproj') { var pr0 = projects();
+      openSheet('<h2>' + L('Put in a project', 'Legg i prosjekt') + '</h2><p class="t-small">' + L('The files go into the project’s Levering, marked as new.', 'Filene legges i prosjektets Levering, merket som nye.') + '</p>' +
+        '<form class="t-form" data-form="upnew" data-lid="' + esc(t.dataset.lid) + '"><label class="t-lbl">' + L('New project', 'Nytt prosjekt') + '<input name="name" maxlength="120" placeholder="' + esc(L('The project’s name', 'Prosjektets navn')) + '"></label><button class="t-btn" type="submit">' + L('Make it and put the files in', 'Lag det og legg filene der') + '</button></form>' +
+        (pr0.length ? '<p class="t-h">' + L('Or an existing project', 'Eller et prosjekt du har') + '</p><ul class="t-list">' + pr0.map(function (p0) { return '<li><button class="t-row" type="button" data-act="upprojgo" data-lid="' + esc(t.dataset.lid) + '" data-pid="' + esc(p0.id) + '"><span class="grow"><span>' + esc(p0.name) + '</span></span></button></li>'; }).join('') + '</ul>' : '') +
+        '<div class="t-btns"><button class="t-btn ghost" type="button" data-act="close">' + L('Cancel', 'Avbryt') + '</button></div>'); return; }
+    if (a === 'upprojgo') { await linkToProject(t.dataset.lid, t.dataset.pid); return; }
+    if (a === 'uprm') { if (!(await sure(L('Remove this file from the list? If it was kept, it stays in the shared files.', 'Fjerne denne filen fra listen? Er den lagt til, blir den liggende i de delte filene.')))) return; t.disabled = true; try { await api('uprm', { method: 'POST', body: { lid: t.dataset.lid, fids: [t.dataset.fid] } }); toast(L('Removed', 'Fjernet')); draw(); } catch (x) { t.disabled = false; toast(failMsg(x)); } return; }
+    if (a === 'welcomeOk') { try { localStorage.setItem('team.welcome.' + S.tid, '1'); } catch (x) {} draw(); return; }
+    if (a === 'updel') { var ld = S.recs[t.dataset.id]; if (!ld || !ld.d || !(await sure(L('Delete this upload link and everything that came in on it? Files you kept stay in the shared files.', 'Slette denne opplastingslenken og alt som kom inn med den? Filer du har lagt til, blir liggende i de delte filene.')))) return; try { await api('uprm', { method: 'POST', body: { lid: ld.d.lid, all: true } }); await delRec(ld.id, L('Upload link', 'Opplastingslenke')); toast(L('Deleted', 'Slettet')); draw(); } catch (x) { toast(failMsg(x)); } return; }
+    if (a === 'logreset') { if (!(await sure(L('Empty the whole change log for this team? One line will say that you did it.', 'Tømme hele endringsloggen for dette teamet? Én linje sier at du gjorde det.')))) return; try { await api('log', { method: 'DELETE' }); await loadLog(); closeSheet(); draw(); toast(L('The log is empty', 'Loggen er tømt')); } catch (x) { toast(failMsg(x)); } return; }
+    if (a === 'upkeepall') { t.disabled = true; await keepUploads(t.dataset.fids.split(',')); return; }
+    if (a === 'fdl') { if (S.prevFile) saveFile(S.prevFile); return; }
+    if (a === 'fpview') { if (S.prevFile) pdfView(S.prevFile, S.prevFile.name).catch(function () {}); return; }
+    if (a === 'fshare') { if (S.prevFile && navigator.canShare && navigator.canShare({ files: [S.prevFile] })) navigator.share({ files: [S.prevFile] }).catch(function () {}); else if (S.prevFile) saveFile(S.prevFile); return; }
+    if (a === 'upremind') { var rr = S.recs[t.dataset.id]; if (!rr || !rr.d) return; var txt = remindText(rr.d);
+      if (navigator.share) navigator.share({ text: txt }).catch(function () {}); else (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(function () { toast(L('Message copied – paste it in an e-mail or SMS', 'Meldingen er kopiert – lim den inn i en e-post eller SMS')); }, function () { showText(L('The message', 'Meldingen'), txt); });
+      return; }
+    if (a === 'upcopy') { var lr = S.recs[t.dataset.id]; if (!lr || !lr.d) return; var lu = linkUrl(lr.d); (navigator.clipboard ? navigator.clipboard.writeText(lu) : Promise.reject()).then(function () { toast(L('Copied', 'Kopiert')); }, function () { showText(L('The link', 'Lenken'), lu); }); return; }
+    if (a === 'upoff') { upOff(t.dataset.id); return; }
+    if (a === 'hereGo') { hereGo(); return; }
+    if (a === 'srFile') { e.preventDefault(); window.__dcResume = { p: t.dataset.p, tab: 'lev', ff: 'all', f: t.dataset.f }; S.dtab = 'doc'; location.hash = '#dc=' + t.dataset.p; return; }
+    if (a === 'hereHide') { var hh = hereRec(); if (hh) { putRec('here', hereId(), Object.assign({}, hh, { x: 1 }), undefined, undefined, true).then(function () { draw(); }); S.recs[hereId()].d = Object.assign({}, hh, { x: 1 }); draw(); } return; }
+    if (a === 'seen') { try { localStorage.setItem(seenKey(), String(S.seq)); } catch (x) {} badge(0); draw(); return; }
+    if (a === 'notify') { if (!window.Notification) { toast(L('This browser cannot show notifications.', 'Denne nettleseren kan ikke vise varsler.')); return; } var on = localStorage.getItem('team.notify') === '1'; if (on) { localStorage.removeItem('team.notify'); settingsSheet(); toast(L('Notifications off', 'Varsler av')); return; } Notification.requestPermission().then(function (pm) { if (pm === 'granted') { localStorage.setItem('team.notify', '1'); toast(L('Notifications on for this device', 'Varsler på for denne enheten')); } else toast(L('The browser said no – allow notifications for work.jplundberg.com in its settings.', 'Nettleseren sa nei – tillat varsler for work.jplundberg.com i innstillingene.')); settingsSheet(); }); return; }
+    if (a === 'renameTeam') return renameSheet();
+    if (a === 'backup') return backupSheet();
+    if (a === 'deleteTeam') return deleteSheet();
+    if (a === 'goTeam') { if (t.dataset.id === S.tid && S.me.member && document.querySelector('.t-tabs')) closeSheet(); else goTeam(t.dataset.id); return; }   /* from the New team form the open team is not on screen: go to it (JP 21:31) */
+    if (a === 'newTeam') { location.href = '/?new=1'; return; }
+    if (a === 'newMeeting') return startEdit(rid(), true);
+    if (a === 'edit') return startEdit(t.dataset.id);
+    if (a === 'cancelEdit') { var wasNew = S.edit && S.edit.isNew; endEdit(); if (wasNew) location.hash = '#meetings'; return; }
+    if (a === 'delMeeting') { if (!(await sure(L('Delete this meeting? You can undo it right after.', 'Slette dette møtet? Du kan angre rett etterpå.')))) return; var mid = S.edit.id, ttl = S.recs[mid] && S.recs[mid].d ? S.recs[mid].d.title : ''; var mkeep = S.recs[mid] && { k: S.recs[mid].k, d: S.recs[mid].d }; if (await delRec(mid, L('Meeting: ', 'Møte: ') + ttl)) { endEdit(true); location.hash = '#meetings'; draw(); if (mkeep && mkeep.d) undoToast(L('Meeting deleted.', 'Møtet er slettet.'), function () { return putRec(mkeep.k, mid, mkeep.d, L('Restored – meeting: ', 'Gjenopprettet – møte: ') + ttl).then(function () { draw(); }); }); } return; }
+    if (a === 'print') return window.print();
+    if (a === 'newAction') return actionSheet(null, t.dataset.meeting);
+    if (a === 'editAction') return actionSheet(t.dataset.id);
+    if (a === 'delAction') { var ad = S.recs[t.dataset.id], aid = t.dataset.id; if (!(await sure(L('Delete this action?', 'Slette denne oppgaven?')))) return;   /* asked first, Undo after (JP 2026-11-24 21:56) */
+      var akeep = ad && { k: ad.k, d: ad.d }; if (await delRec(aid, L('Action: ', 'Oppgave: ') + (ad && ad.d ? ad.d.text : ''))) { closeSheet(); draw(); if (akeep && akeep.d) undoToast(L('Action deleted.', 'Oppgaven er slettet.'), function () { return putRec(akeep.k, aid, akeep.d, L('Restored – action: ', 'Gjenopprettet – oppgave: ') + (akeep.d.text || '')).then(function () { draw(); }); }); } return; }
+    if (a === 'invite') return inviteSheet();
+    if (a === 'shareInvite') { var v = document.getElementById('invLink').value; navigator.share({ title: S.me.team.name, text: L('Join our team', 'Bli med i teamet vårt'), url: v }).catch(function () {}); return; }
+    if (a === 'copyInvite') { var inp = document.getElementById('invLink'); inp.select(); (navigator.clipboard ? navigator.clipboard.writeText(inp.value) : Promise.reject()).then(function () { toast(L('Copied', 'Kopiert')); }, function () { document.execCommand('copy'); toast(L('Copied', 'Kopiert')); }); return; }
+    if (a === 'cancelInvite') { try { await api('invites?id=' + t.dataset.id, { method: 'DELETE' }); await loadMembers(); draw(); } catch (x) { toast(failMsg(x)); } return; }
+    if (a === 'rqok') return rqApprove(t);
+    if (a === 'rqno') return rqDecline(t);
+    if (a === 'member') return memberSheet(t.dataset.email);
+    if (a === 'remove') return removeMember(t.dataset.email, t);
+    if (a === 'logall') { openSheet('<h2>' + L('Change log', 'Endringslogg') + '</h2>' + logHtml() + '<div class="t-btns"><button class="t-btn ghost" type="button" data-act="close">' + L('Close', 'Lukk') + '</button></div>', 'log'); return; }
+    if (a === 'log') { S.logOpen = !S.logOpen; if (S.logOpen) { try { await loadLog(); } catch (x) { toast(failMsg(x)); } } draw(); return; }
+    if (a === 'withdraw') { try { await api('join', { method: 'DELETE' }); await kclear(); S.me = await api('me'); stopPoll(); route(); } catch (x) { toast(failMsg(x)); } return; }
+    if (a === 'changePass') return passSheet();
+    if (a === 'forget') { if (!(await sure(L('Forget Team on this device? You need your passcode to open it here again.', 'Glemme Team på denne enheten? Du trenger koden for å åpne den her igjen.')))) return; await kclear(); S.keys = {}; closeSheet(true); stopPoll(); route(); return; }
+  });
+  document.addEventListener('change', function (e) {
+    var t = e.target;
+    if (t.dataset.tick) return tick(t.dataset.tick, t.checked);
+    if (t.dataset.accm && S.accEdit) { var am = t.dataset.accm.split(':'), ai = ROLES.indexOf(am[1]); S.accEdit.m[am[0]] = t.checked ? am[1] : ROLES[Math.min(3, ai + 1)]; S.accOpen = true; draw(); return; }
+    if (t.dataset.acctr && S.accEdit) { if (t.value) S.accEdit.tr[t.dataset.acctr] = t.value; else delete S.accEdit.tr[t.dataset.acctr]; S.accOpen = true; draw(); return; }
+    if (t.dataset.accpp && S.accEdit) { var ap = t.dataset.accpp.split('|'), o = S.accEdit.pp[ap[0]] || (S.accEdit.pp[ap[0]] = {}); if (t.value) o[ap[1]] = t.value; else delete o[ap[1]]; if (!Object.keys(o).length) delete S.accEdit.pp[ap[0]]; S.accOpen = true; draw(); return; }
+    if (t.hasAttribute('data-dtoff')) return dtabsSet(t.dataset.dtoff, t.checked);
+    if (t.hasAttribute('data-clockteam')) return clockSet({ on: t.checked });
+    if (t.hasAttribute('data-lockmin')) return lockSet(+t.value || 0);
+    if (t.hasAttribute('data-acclen')) return setAccess(t.value);
+    if (t.hasAttribute('data-flowteam')) return flowSet(t.checked);
+    if (t.dataset.clockm) return clockSet({ who: t.dataset.clockm, allow: t.checked });
+    if (t.hasAttribute('data-push')) { setPush(t.checked).then(function () { t.checked = pushOn(); }); return; }
+    if (t.name === 'fproj') { S.fproj = t.value; return; }
+    if (t.hasAttribute('data-fadd')) { var fs = Array.prototype.slice.call(t.files || []); t.value = ''; if (!fs.length) return; (async function () { var ok = 0; toast(L('Encrypting and sending …', 'Krypterer og sender …')); for (var i = 0; i < fs.length; i++) { try { if (await sendFile(fs[i], S.fproj || '')) ok++; } catch (x) { toast(failMsg(x)); break; } } if (ok) { toast(L(ok + (ok === 1 ? ' file shared' : ' files shared'), ok + (ok === 1 ? ' fil delt' : ' filer delt'))); draw(); } })(); return; }
+    if (t.hasAttribute('data-dcimport')) { if (t.files && t.files[0]) importDoc(t.files[0]); t.value = ''; return; }
+    if (t.hasAttribute('data-themepick')) { try { localStorage.setItem('team.theme', t.value); } catch (x) {} if (window.__teamTheme) window.__teamTheme(); return; }
+    if (t.hasAttribute('data-lang')) { try { localStorage.setItem('team.lang', t.value); } catch (x) {} location.reload(); }
+  });
+  document.addEventListener('submit', function (e) {
+    var f = e.target.closest('form[data-form]'); if (!f) return;
+    e.preventDefault();
+    ({ setup: onSetup, join: onJoin, unlock: onUnlock, meeting: onMeeting, action: onAction, invite: onInvite, role: onRole, pass: onPass, rename: onRename, delTeam: onDelTeam, backup: onBackup, restore: onRestore, inote: onInote, uplink: onUplink, upnew: onUpNew, search: function (f2) { location.hash = 'search=' + encodeURIComponent(f2.q.value.trim()); } })[f.dataset.form](f);
+  });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && S.sheet) closeSheet(); });
+  document.addEventListener('keydown', function (e) { var t = e.target; if (e.key !== 'Enter' || !t || !t.hasAttribute || !t.hasAttribute('data-rqenter')) return; e.preventDefault(); var b = t.closest('.t-rq') && t.closest('.t-rq').querySelector('[data-act=rqok]'); if (b && !b.disabled) rqApprove(b); });
+
+  boot();
+})();
