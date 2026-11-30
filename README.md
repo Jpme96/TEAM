@@ -60,11 +60,14 @@ Things to keep:
    setting: `CF_API_TOKEN` (Access: apps and policies + organizations, edit) and `CF_ACCOUNT_ID`.
 6. Open the address, sign in with the owner's e-mail and make the team and its passcode.
 
-## Licences
+## Owner and licence
 
-The app's own code: the owner decides (no licence is given yet – all rights reserved).
+**Team is owned by JP Lundberg (GitHub: Jpme96). © 2026 JP Lundberg – all rights reserved.** It may not be copied,
+changed, used or passed on without JP's written permission. See `LICENSE`.
 
-Third-party code in `public/dc/vendor/`: jsPDF (MIT), html2canvas (MIT), pdf.js (Apache-2.0), tesseract.js (Apache-2.0,
-`ocr/LICENSE-tesseract.js.md`) and the DWG viewer (`dwg/LICENSES.md`: mlightcad – MIT; LibreDWG – **GPL-3.0**, only in its
-own worker files). Using Team inside the company is fine; if Team is ever given or sold to others, the GPL part means its
-source must be offered too – or the DWG reader has to be swapped out.
+This repository is a copy of Team as of 30 November 2026. Team is developed further in JP's own copy, which runs live;
+this one is not kept in step with it automatically.
+
+Third-party code in `public/dc/vendor/` keeps its own licences: jsPDF (MIT), html2canvas (MIT), pdf.js (Apache-2.0),
+tesseract.js (Apache-2.0, `ocr/LICENSE-tesseract.js.md`) and the DWG viewer (`dwg/LICENSES.md`: mlightcad – MIT;
+LibreDWG – GPL-3.0, only in its own worker files). Team is not sold or given to others.
